@@ -1,0 +1,30 @@
+# Finds the road users in a sample of videos, on many machines at once.
+name: Measure
+
+on:
+  workflow_dispatch:
+    inputs:
+      sample: { required: true, default: measurements/development/sample.csv.gz }
+      parts: { required: true, default: "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]" }
+      of: { required: true, default: "10" }
+      model: { required: true, default: dfine_x_obj2coco }
+
+permissions: { contents: read }
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { part: "${{ fromJSON(inputs.parts) }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --no-dev
+      - env: { MODEL: "${{ inputs.model }}" }
+        run: curl -sSfL -o model.onnx "https://huggingface.co/onnx-community/$MODEL-ONNX/resolve/main/onnx/model.onnx" && sha256sum model.onnx && nproc
+      - env: { SAMPLE: "${{ inputs.sample }}", PART: "${{ matrix.part }}/${{ inputs.of }}" }
+        run: uv run --no-sync worldgauge detect --sample "$SAMPLE" --model model.onnx --part "$PART" --out "out/${{ matrix.part }}.jsonl"
+      - uses: actions/upload-artifact@v7
+        with: { name: "found-${{ matrix.part }}", path: out }
