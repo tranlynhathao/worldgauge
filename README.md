@@ -6,8 +6,23 @@ World models such as NVIDIA Cosmos turn a labelled 3D scene into video, and that
 
 It runs on [Cosmos-Drive-Dreams](https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicle-Cosmos-Drive-Dreams), in which each of 12,000 stretches of road was drawn in seven kinds of weather and light.
 
-> [!NOTE]
-> Under construction. The measurements are still being made, and none is published yet.
+## What it found
+
+**Cosmos left out about half of the people it was told to draw, and few of the vehicles.** This is the share of the looks at an object in which it was really in the video:
+
+| | People | in the right place | Vehicles | in the right place |
+|---|---|---|---|---|
+| In plain view on the real drive, within 30 m | **51 %** (42 to 61) | 34 % (24 to 46) | **93 %** (87 to 100) | 85 % (82 to 94) |
+| Everything the labels say can be seen well | 40 % (31 to 52) | 27 % (19 to 37) | 82 % (76 to 87) | 70 % (62 to 80) |
+
+An object that is not in its place but less than its own width beside it counts as drawn. These are 9,408 looks at 180 objects in 140 videos: 20 stretches of road with people in them, from 13 drives, each in seven versions. A detector looked at all of them. A person then judged 200 looks at random without knowing what the detector had said, and the table is corrected by their answers. The ranges hold 95 of 100 results when whole drives are drawn again.
+
+What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The videos are those of the dataset, so nothing here is about newer Cosmos models. The files in `measurements/people` give the table again, and the second row without `--witness`:
+
+```sh
+cd measurements/people
+uv run worldgauge trust --judged findings.jsonl.gz --cases cases.jsonl --answers answers.jsonl --witness witness.jsonl.gz
+```
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/check.dark.svg">
