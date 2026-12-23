@@ -29,7 +29,7 @@ uv run worldgauge judge --found found --out findings.jsonl
 
 `sample` draws stretches of road, `detect` finds the road users in their videos (about two minutes a video on two CPU cores), and `judge` compares them with the scene. Only the videos in the sample are downloaded.
 
-`witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong.
+`witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
 
 The viewer shows a street in 3D: its LiDAR points, painted with the generated video, and in red whoever is missing from it. It needs [jq](https://jqlang.org) to build:
 
@@ -47,6 +47,12 @@ python3 -m http.server -d build/site
 **What was drawn.** A detector ([D-FINE](https://github.com/Peterande/D-FINE)) finds the road users in the video. The bottom edge of each is followed along its ray to the ground, which gives its distance from where it should stand in metres, with the doubt that three pixels make.
 
 **Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels. And the labels say nothing of trees and walls, but the LiDAR of the real drive does: its beams tell whether anything stood before the object that day.
+
+## Next to other tools
+
+NVIDIA's own [Cosmos Evaluator](https://github.com/NVIDIA/cosmos-evaluator) has an objects check built on the same idea: project the labelled boxes into the video and see whether the object is there, with a segmentation model. It also checks lanes, signs and traffic lights, and runs as a service. [WorldLens](https://arxiv.org/abs/2512.10958) and [Orbia](https://arxiv.org/abs/2610.20693) score whole world models rather than single objects.
+
+Worldgauge is about how far such an answer can be trusted. It gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, and measures by eye how often its own detector is wrong.
 
 ## Layout
 
