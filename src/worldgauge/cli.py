@@ -25,6 +25,16 @@ def _index(args: argparse.Namespace) -> None:
     archive.save_index((e for e in entries if e.size), args.out)
 
 
+def _with_people(survey: Path, metres: float) -> set[tuple[str, int]]:
+    """The stretches in which someone on foot or on two wheels comes this close, at least 40 pixels tall."""
+    rows = map(json.loads, survey.read_text().splitlines())
+    return {
+        (row["clip"], row["chunk"])
+        for row in rows
+        if row.get("kind") in ("Person", "Rider") and row["metres"] <= metres and row["height"] >= 40
+    }
+
+
 def _sample(args: argparse.Namespace) -> None:
     """Stretches of road drawn at random, each with the videos of all seven weathers."""
     sets: dict[tuple[str, int], list[archive.Entry]] = {}
@@ -32,10 +42,11 @@ def _sample(args: argparse.Namespace) -> None:
         video = cosmos.Video.named(entry.name)
         sets.setdefault((video.clip, video.chunk), []).append(entry)
     used = {cosmos.Video.named(e.name).clip for path in args.without for e in archive.load_index(path)}
+    wanted = _with_people(args.survey, args.people_within) if args.survey else sets.keys()
     # One stretch per clip, so that no scene counts twice, and either half of it.
     chunks: dict[str, list[int]] = {}
     for (clip, chunk), entries in sorted(sets.items()):
-        if len(entries) == 7 and clip not in used:
+        if len(entries) == 7 and clip not in used and (clip, chunk) in wanted:
             chunks.setdefault(clip, []).append(chunk)
     rng, store = np.random.default_rng(args.seed), cosmos.Store(args.data)
     drawn = ((str(clip), int(rng.choice(chunks[clip]))) for clip in rng.permutation(sorted(chunks)))
@@ -140,6 +151,8 @@ def main() -> None:
     sample.add_argument("--index", type=Path, required=True)
     sample.add_argument("--stretches", type=int, required=True)
     sample.add_argument("--seed", type=int, required=True)
+    sample.add_argument("--survey", type=Path, help="draw only stretches of this survey that have people in them")
+    sample.add_argument("--people-within", type=float, default=30, help="how close they must come, in metres")
     sample.add_argument("--without", type=Path, nargs="*", default=[], help="samples whose clips are not drawn")
     sample.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     sample.add_argument("--out", type=Path, required=True)
