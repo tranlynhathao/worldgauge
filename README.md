@@ -9,6 +9,11 @@ It runs on [Cosmos-Drive-Dreams](https://huggingface.co/datasets/nvidia/Physical
 > [!NOTE]
 > Under construction. The measurements are still being made, and none is published yet.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/check.dark.svg">
+  <img src="docs/check.light.svg" width="880" alt="Cosmos draws a labelled scene seven times. From the scene's boxes and camera, rays through the lens give the view that is to be expected. A detector finds the road users in the videos. The judge compares the two object by object, asks the real car's LiDAR what was hidden that day, and a viewer shows the street in 3D.">
+</picture>
+
 ## Use
 
 Needs [uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs).
@@ -24,6 +29,15 @@ uv run worldgauge judge --found found --out findings.jsonl
 
 `sample` draws stretches of road, `detect` finds the road users in their videos (about two minutes a video on two CPU cores), and `judge` compares them with the scene. Only the videos in the sample are downloaded.
 
+`witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong.
+
+The viewer shows a street in 3D: its LiDAR points, painted with the generated video, and in red whoever is missing from it. It needs [jq](https://jqlang.org) to build:
+
+```sh
+WORLDGAUGE="uv run worldgauge" web/site.sh
+python3 -m http.server -d build/site
+```
+
 ## How it works
 
 **One video out of 713 GB.** The videos lie in a single `.tar.gz` in 17 parts, which can normally be read only from its start. Worldgauge finds where compressed blocks begin at any bit of the stream, reads the tar header behind them and jumps to the next one. That gave an index of all 84,000 videos (`index/`), and each is now one range request.
@@ -32,7 +46,7 @@ uv run worldgauge judge --found found --out findings.jsonl
 
 **What was drawn.** A detector ([D-FINE](https://github.com/Peterande/D-FINE)) finds the road users in the video. The bottom edge of each is followed along its ray to the ground, which gives its distance from where it should stand in metres, with the doubt that three pixels make.
 
-**Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels.
+**Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels. And the labels say nothing of trees and walls, but the LiDAR of the real drive does: its beams tell whether anything stood before the object that day.
 
 ## Layout
 
@@ -40,7 +54,9 @@ uv run worldgauge judge --found found --out findings.jsonl
 |---|---|
 | `crates/core` | The archive reader and the camera, in Rust without `unsafe` |
 | `crates/python` | Their Python bindings |
-| `src/worldgauge` | The dataset, the detector, the judge and the command line |
+| `src/worldgauge` | The dataset, the detector, the judge, the LiDAR and the command line |
+| `web` | The viewer, in WebGL 2 without libraries |
+| `measurements` | Which videos were looked at and what was found in them |
 | `fuzz` | Damaged archives for the reader |
 
 ```sh
@@ -50,4 +66,4 @@ uv run pytest
 
 ## Licence
 
-Apache 2.0. The dataset is NVIDIA's, under CC BY 4.0. Built on NVIDIA Cosmos.
+Apache 2.0. The icons in the drawing are [Lucide](https://lucide.dev)'s (ISC) and the viewer's typeface is Barlow (OFL). The dataset is NVIDIA's, under CC BY 4.0. Built on NVIDIA Cosmos.
