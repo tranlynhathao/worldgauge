@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from worldgauge import archive, cosmos, detect, judge
+
+
+def _index(args: argparse.Namespace) -> None:
+    file = archive.RemoteFile(cosmos.CONDITIONS if args.conditions else cosmos.VIDEOS)
+    started = time.monotonic()
+
+    def progress(files: int) -> None:
+        if files % 500 == 0:
+            print(f"{files} files, {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
+
+    entries = archive.build_index(file, progress=progress)
+    archive.save_index((e for e in entries if e.size), args.out)
+
+
+def _sample(args: argparse.Namespace) -> None:
+    """Stretches of road drawn at random, each with the videos of all seven weathers."""
+    sets: dict[tuple[str, int], list[archive.Entry]] = {}
+    for entry in archive.load_index(args.index):
+        video = cosmos.Video.named(entry.name)
+        sets.setdefault((video.clip, video.chunk), []).append(entry)
+    used = {cosmos.Video.named(e.name).clip for path in args.without for e in archive.load_index(path)}
+    # One stretch per clip, so that no scene counts twice, and either half of it.
+    chunks: dict[str, list[int]] = {}
+    for (clip, chunk), entries in sorted(sets.items()):
+        if len(entries) == 7 and clip not in used:
+            chunks.setdefault(clip, []).append(chunk)
+    rng, store = np.random.default_rng(args.seed), cosmos.Store(args.data)
+    drawn = ((str(clip), int(rng.choice(chunks[clip]))) for clip in rng.permutation(sorted(chunks)))
+    kept = itertools.islice((s for s in drawn if store.has_labels(s[0])), args.stretches)
+    archive.save_index((e for s in kept for e in sorted(sets[s], key=lambda e: e.name)), args.out)
+
+
+def _detect(args: argparse.Namespace) -> None:
+    part, parts = args.part
+    entries = archive.load_index(args.sample)[part - 1 :: parts]
+    store, detector = cosmos.Store(args.data), detect.Detector(args.model)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w") as out:
+        for video, path in store.videos(entries).items():
+            started = time.monotonic()
+            for i, frame in detect.frames(path, range(args.every // 2, 121, args.every)):
+                found = [[d.kind, round(d.score, 3), [round(float(v), 1) for v in d.box]] for d in detector(frame)]
+                out.write(json.dumps({"video": str(video), "frame": i, "found": found}) + "\n")
+            print(f"{video}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+
+
+def _judge(args: argparse.Namespace) -> None:
+    """One line per object and video, and one per road user that the scene does not have."""
+    seen: dict[cosmos.Video, dict[int, list[detect.Detection]]] = {}
+    for path in sorted(args.found.rglob("*.jsonl")):
+        for line in path.read_text().splitlines():
+            row = json.loads(line)
+            found = [detect.Detection(kind, score, np.array(box)) for kind, score, box in row["found"]]
+            seen.setdefault(cosmos.Video.named(row["video"]), {})[row["frame"]] = found
+    store = cosmos.Store(args.data)
+
+    def one(video: cosmos.Video) -> list[dict]:
+        verdict = judge.judge(store.scene(video.clip, video.chunk), seen[video])
+        where = {"clip": video.clip, "chunk": video.chunk, "weather": video.weather}
+        rows = []
+        for f in verdict.findings:
+            shift = f.shift()
+            rows.append(
+                where
+                | {"object": f.object, "kind": f.kind, "metres": round(f.distance, 1), "drawn": round(f.drawn, 3)}
+                | {"looks": [[look.frame, look.found is not None] for look in f.looks]}
+                | {"shift": shift and [round(shift.right, 2), round(shift.beyond, 2), round(shift.doubt, 2)]}
+            )
+        for s in verdict.strangers:
+            box = [round(float(v), 1) for v in s.found.box]
+            rows.append(where | {"stranger": s.found.kind, "frame": s.frame, "score": s.found.score, "box": box})
+        return rows
+
+    with ThreadPoolExecutor(8) as pool, args.out.open("w") as out:
+        for rows in pool.map(one, sorted(seen)):
+            out.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+def _survey(args: argparse.Namespace) -> None:
+    """What there is to ask about in clips drawn at random, from their labels alone."""
+    stretches: dict[str, list[int]] = {}
+    for entry in archive.load_index(args.index):
+        video = cosmos.Video.named(entry.name)
+        stretches.setdefault(video.clip, []).append(video.chunk)
+    order = np.random.default_rng(args.seed).permutation(sorted(stretches))[: args.clips]
+    store = cosmos.Store(args.data)
+
+    def one(clip: str) -> list[dict]:
+        if not store.has_labels(clip):
+            return [{"clip": clip, "labels": False}]
+        rows = []
+        for chunk in sorted(stretches[clip]):
+            scene = store.scene(clip, chunk)
+            for key, looks in judge.asked(scene, range(args.every // 2, 121, args.every)).items():
+                height = float(np.median([s.outline[3] - s.outline[1] for _, s in looks]))
+                metres = float(np.median([s.distance for _, s in looks]))
+                row = {"clip": clip, "chunk": chunk, "object": key, "kind": scene.kinds[key], "looks": len(looks)}
+                rows.append(row | {"metres": round(metres, 1), "height": round(height)})
+        store.forget(clip)
+        return rows or [{"clip": clip, "labels": True}]
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(8) as pool, args.out.open("w") as out:
+        for i, rows in enumerate(pool.map(one, map(str, order)), 1):
+            out.writelines(json.dumps(row) + "\n" for row in rows)
+            if i % 50 == 0:
+                print(f"{i} clips", file=sys.stderr, flush=True)
+
+
+def _part(text: str) -> tuple[int, int]:
+    part, _, parts = text.partition("/")
+    if not 1 <= int(part) <= int(parts):
+        raise argparse.ArgumentTypeError("write it like 1/4")
+    return int(part), int(parts)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="worldgauge", description=__import__("worldgauge").__doc__)
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    index = commands.add_parser("index", help="find every video in NVIDIA's 713 GB archive")
+    index.add_argument("--conditions", action="store_true", help="the drawings the videos were made from instead")
+    index.add_argument("--out", type=Path, required=True)
+    index.set_defaults(run=_index)
+
+    sample = commands.add_parser("sample", help="draw stretches of road at random")
+    sample.add_argument("--index", type=Path, required=True)
+    sample.add_argument("--stretches", type=int, required=True)
+    sample.add_argument("--seed", type=int, required=True)
+    sample.add_argument("--without", type=Path, nargs="*", default=[], help="samples whose clips are not drawn")
+    sample.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    sample.add_argument("--out", type=Path, required=True)
+    sample.set_defaults(run=_sample)
+
+    find = commands.add_parser("detect", help="find the road users in the sampled videos")
+    find.add_argument("--sample", type=Path, required=True)
+    find.add_argument("--model", type=Path, required=True, help="D-FINE as an ONNX file")
+    find.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    find.add_argument("--every", type=int, default=10, help="look at every n-th frame")
+    find.add_argument("--part", type=_part, default=(1, 1), help="only this share of the videos, like 1/4")
+    find.add_argument("--out", type=Path, required=True)
+    find.set_defaults(run=_detect)
+
+    verdict = commands.add_parser("judge", help="compare what was found with the scenes")
+    verdict.add_argument("--found", type=Path, required=True, help="the folder with the output of `detect`")
+    verdict.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    verdict.add_argument("--out", type=Path, required=True)
+    verdict.set_defaults(run=_judge)
+
+    survey = commands.add_parser("survey", help="list the objects to ask about in clips drawn at random")
+    survey.add_argument("--index", type=Path, default=Path("index/conditions.csv.gz"))
+    survey.add_argument("--clips", type=int, required=True)
+    survey.add_argument("--seed", type=int, required=True)
+    survey.add_argument("--every", type=int, default=10, help="look at every n-th frame")
+    survey.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    survey.add_argument("--out", type=Path, required=True)
+    survey.set_defaults(run=_survey)
+
+    args = parser.parse_args()
+    args.run(args)

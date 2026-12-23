@@ -1,0 +1,32 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "worldgauge"
+version = "0.1.0"
+description = "Checks generated driving worlds against the 3D scenes they were made from, object by object"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = ["av>=14", "numpy>=2.0", "onnxruntime>=1.20", "pillow>=11", "urllib3>=2.2"]
+
+[project.scripts]
+worldgauge = "worldgauge.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.4", "ruff>=0.14"]
+
+[tool.maturin]
+manifest-path = "crates/python/Cargo.toml"
+module-name = "worldgauge._core"
+python-source = "src"
+
+[tool.ruff]
+line-length = 115
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
