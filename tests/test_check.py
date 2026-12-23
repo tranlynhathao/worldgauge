@@ -1,8 +1,11 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
 from worldgauge.check import Case, draw, estimate
-from worldgauge.cosmos import Video
+from worldgauge.cosmos import Store, Video
 
 
 def _cases(rng, clips=60, per_clip=40):
@@ -47,3 +50,23 @@ def test_unsure_answers_are_counted_and_left_out():
     checked = [(c, "yes" if there[c] else "no") for c in draw(cases, 100, 0, 0, seed=6)]
     unsure = [(c, "unsure") for c, _ in checked[:7]]
     assert estimate(cases, unsure + checked[7:], people=True).unsure == 7
+
+
+def test_one_that_stands_beside_its_place_is_counted_only_when_asked_for():
+    cases, there = _cases(np.random.default_rng(7))
+    checked = [(c, "yes" if there[c] else "beside") for c in draw(cases, 100, 0, 0, seed=8)]
+    assert estimate(cases, checked, people=True).drawn.value < 0.6
+    assert estimate(cases, checked, people=True, counted=("yes", "beside")).drawn.value == 1
+
+
+def test_a_file_that_many_want_is_fetched_once(tmp_path):
+    store, fetched = Store(tmp_path), []
+
+    def fetch():
+        fetched.append(1)
+        time.sleep(0.05)
+        return b"labels"
+
+    with ThreadPoolExecutor(8) as pool:
+        paths = list(pool.map(lambda _: store._kept("pose/clip.tar", fetch), range(8)))
+    assert len(fetched) == 1 and all(p.read_bytes() == b"labels" for p in paths)

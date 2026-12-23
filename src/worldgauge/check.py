@@ -105,23 +105,29 @@ class Share:
 
 @dataclass(frozen=True, slots=True)
 class Estimate:
-    drawn: Share  # of the looks at which the object is really there
+    drawn: Share  # of the looks in which the object is really there
     noticed: Share  # of those, the ones in which the detector found it
     judged: int
     unsure: int
 
 
 def estimate(
-    every: Sequence[Case], checked: Sequence[tuple[Case, str]], *, people: bool, seed: int = 0
+    every: Sequence[Case],
+    checked: Sequence[tuple[Case, str]],
+    *,
+    people: bool,
+    counted: Sequence[str] = ("yes",),
+    seed: int = 0,
 ) -> Estimate:
-    """What is true of every look, from the few that were judged `yes`, `no` or `unsure`.
+    """What is true of every look, from the few that were judged `yes`, `beside`, `no` or `unsure`.
 
-    Each judged look stands for the looks it was drawn from. Unsure ones are left out. Whole clips are drawn
-    again for the range, as what happens in one clip happens in all of its looks.
+    `beside` is for one of its kind that stands less than the outline's width away from it. Each judged look
+    stands for the looks it was drawn from. Unsure ones are left out. Whole clips are drawn again for the range,
+    as what happens in one clip happens in all of its looks.
     """
     size = {found: sum(c.group == (people, found) for c in every) for found in (True, False)}
     ours = [(c, answer) for c, answer in checked if (c.kind in PEOPLE) == people]
-    sure = [(c.video.clip, c.found, answer == "yes") for c, answer in ours if answer != "unsure"]
+    sure = [(c.video.clip, c.found, answer in counted) for c, answer in ours if answer != "unsure"]
     clips = sorted({clip for clip, _, _ in sure})
     # Per clip: judged and there, among the looks that missed their object and among those that found it.
     table = np.zeros((len(clips), 2, 2))
