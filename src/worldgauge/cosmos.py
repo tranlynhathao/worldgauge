@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 import urllib3
 
@@ -18,9 +19,9 @@ from worldgauge.scene import Scene
 
 REPOSITORY = "nvidia/PhysicalAI-Autonomous-Vehicle-Cosmos-Drive-Dreams"
 REVISION = "b405b5dea2a4e2e014d7c77d5ea5a28e77febf56"
-_ROOT = f"https://huggingface.co/datasets/{REPOSITORY}/resolve/{REVISION}"
-VIDEOS = [f"{_ROOT}/cosmos_synthetic/single_view/generation.tar.gz.part-{i:03}" for i in range(17)]
-CONDITIONS = [f"{_ROOT}/cosmos_synthetic/single_view/hdmap.tar.gz"]
+ROOT = f"https://huggingface.co/datasets/{REPOSITORY}/resolve/{REVISION}"
+VIDEOS = [f"{ROOT}/cosmos_synthetic/single_view/generation.tar.gz.part-{i:03}" for i in range(17)]
+CONDITIONS = [f"{ROOT}/cosmos_synthetic/single_view/hdmap.tar.gz"]
 
 _LABELS = ("all_object_info", "pose", "ftheta_intrinsic")  # in the order that `Scene` takes them
 
@@ -46,6 +47,7 @@ class Store:
 
     def __init__(self, folder: Path):
         self.folder = folder
+        self._lock, self._fetching = Lock(), {}
         self._http = urllib3.PoolManager(
             maxsize=16,
             retries=urllib3.Retry(total=6, backoff_factor=0.5, status_forcelist=(429, 500, 502, 503)),
@@ -54,23 +56,26 @@ class Store:
 
     def _kept(self, name: str, fetch) -> Path:
         path = self.folder / name
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            partial = path.with_name(path.name + ".partial")
-            partial.write_bytes(fetch())
-            partial.rename(path)
+        with self._lock:
+            mine = self._fetching.setdefault(name, Lock())
+        with mine:  # others that want the same file wait for it
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                partial = path.with_name(path.name + ".partial")
+                partial.write_bytes(fetch())
+                partial.rename(path)
         return path
 
     def has_labels(self, clip: str) -> bool:
         """There are videos of some clips that have no labels."""
-        reply = self._http.request("HEAD", f"{_ROOT}/all_object_info/{clip}.tar", redirect=False)
+        reply = self._http.request("HEAD", f"{ROOT}/all_object_info/{clip}.tar", redirect=False)
         if reply.status not in (200, 302, 307, 404):
             raise OSError(f"all_object_info/{clip}.tar: the server answered {reply.status}")
         return reply.status != 404
 
     def label(self, kind: str, clip: str) -> bytes:
         def fetch() -> bytes:
-            reply = self._http.request("GET", f"{_ROOT}/{kind}/{clip}.tar")
+            reply = self._http.request("GET", f"{ROOT}/{kind}/{clip}.tar")
             if reply.status != 200:
                 raise OSError(f"{kind}/{clip}.tar: the server answered {reply.status}")
             return reply.data
