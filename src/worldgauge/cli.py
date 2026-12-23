@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from worldgauge import archive, check, cosmos, detect, judge, lidar, stage
+from worldgauge import archive, check, cosmos, detect, judge, lidar, overlap, stage
 from worldgauge.scene import FRAMES
 
 
@@ -157,6 +157,46 @@ def _trust(args: argparse.Namespace) -> None:
     print(json.dumps(result, indent=2))
 
 
+def _overlap(args: argparse.Namespace) -> None:
+    part, parts = args.part
+    by_video: dict[cosmos.Video, dict[str, check.Case]] = {}
+    for number, case in check.kept(_rows(args.cases)).items():
+        by_video.setdefault(case.video, {})[number] = case
+    mine = sorted(by_video)[part - 1 :: parts]
+    entries = [e for e in archive.load_index(args.sample) if cosmos.Video.named(e.name) in mine]
+    store, segment = cosmos.Store(args.data), overlap.Segmenter()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w") as out:
+        for video, path in store.videos(entries).items():
+            scene, cases = store.scene(video.clip, video.chunk), by_video[video]
+            for i, frame in detect.frames(path, {c.frame for c in cases.values()}):
+                started, classes, boxes = time.monotonic(), segment(frame), scene.boxes(i)
+                for number, case in cases.items():
+                    if case.frame == i:
+                        value = overlap.score(classes, boxes[case.object], case.kind)
+                        out.write(json.dumps({"id": number, "score": round(value, 4)}) + "\n")
+                print(f"{video} {i}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+
+
+def _compare(args: argparse.Namespace) -> None:
+    every, cases = check.looks(_rows(args.judged)), check.kept(_rows(args.cases))
+    answers = {row["id"]: row["answer"] for row in _rows(args.answers)}
+    first = {case: answers[number] for number, case in reversed(cases.items())}
+    scores = {cases[row["id"]]: row["score"] for row in _rows(args.scores)}
+    said = {
+        "overlap": {case: scores[case] >= overlap.THERE for case in first},
+        "worldgauge": {case: case.found for case in first},
+    }
+    result = {
+        name: {
+            title: check.compare(every, list(first.items()), said, people=people, counted=counted)
+            for title, counted in (("in place", ("yes",)), ("or beside it", ("yes", "beside")))
+        }
+        for name, people in (("people", True), ("vehicles", False))
+    }
+    print(json.dumps(result, indent=2, default=lambda s: [round(v, 3) for v in (s.value, s.low, s.high)]))
+
+
 def _stage(args: argparse.Namespace) -> None:
     store = cosmos.Store(args.data)
     entries = [
@@ -267,6 +307,21 @@ def main() -> None:
     trust.add_argument("--witness", type=Path, help="the output of `witness`: count only what stood in plain view")
     trust.add_argument("--within", type=float, default=30, help="and this close, in metres")
     trust.set_defaults(run=_trust)
+
+    fit = commands.add_parser("overlap", help="score looks by a segmentation: needs torch, transformers, scipy")
+    fit.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")
+    fit.add_argument("--sample", type=Path, required=True)
+    fit.add_argument("--data", type=Path, default=Path("data"))
+    fit.add_argument("--part", type=_part, default=(1, 1), help="such as 2/10")
+    fit.add_argument("--out", type=Path, required=True)
+    fit.set_defaults(run=_overlap)
+
+    against = commands.add_parser("compare", help="which of the two ways is right more often, by the judged looks")
+    against.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
+    against.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")
+    against.add_argument("--answers", type=Path, required=True)
+    against.add_argument("--scores", type=Path, required=True, help="the output of `overlap`")
+    against.set_defaults(run=_compare)
 
     show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web")
     show.add_argument("--sample", type=Path, required=True)

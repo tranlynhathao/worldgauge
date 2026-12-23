@@ -15,7 +15,7 @@ dependencies = ["av>=14", "numpy>=2.0", "onnxruntime>=1.20", "pillow>=11", "urll
 worldgauge = "worldgauge.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.4", "ruff>=0.14"]
+dev = ["pytest>=8.4", "ruff>=0.14", "scipy>=1.16"]
 
 [tool.maturin]
 manifest-path = "crates/python/Cargo.toml"

@@ -107,14 +107,20 @@ class Scene:
             ]
         return self._cached[frame]
 
-    def look(self, frame: int, *, step: int = 2) -> dict[str, Sight]:
-        """What the camera should see of every object in front of it."""
+    def _look(self, frame: int, step: int) -> tuple[list[Object], np.ndarray, np.ndarray]:
         to_camera = np.linalg.inv(self.camera_pose(frame))
         objects = [o for o in self.objects(frame) if (to_camera @ o.pose)[2, 3] > 0.5]
-        if not objects:
-            return {}
-        poses = np.stack([to_camera @ o.pose for o in objects])
-        rows, _ = self.camera.look(poses, np.stack([o.size for o in objects]), step)
+        poses = np.array([to_camera @ o.pose for o in objects]).reshape(-1, 4, 4)
+        return objects, *self.camera.look(poses, np.array([o.size for o in objects]).reshape(-1, 3), step)
+
+    def boxes(self, frame: int) -> dict[str, np.ndarray]:
+        """For every object in front of the camera, the pixels of its box that no other object hides."""
+        objects, _, nearest = self._look(frame, 1)
+        return {o.id: nearest == i for i, o in enumerate(objects)}
+
+    def look(self, frame: int, *, step: int = 2) -> dict[str, Sight]:
+        """What the camera should see of every object in front of it."""
+        objects, rows, _ = self._look(frame, step)
         return {
             o.id: Sight(
                 outline=None if np.isnan(r[0]) else r[:4],

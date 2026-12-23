@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from worldgauge.check import Case, draw, estimate, in_the_open, report
+from worldgauge.check import Case, compare, draw, estimate, in_the_open, report
 from worldgauge.cosmos import Store, Video
 
 
@@ -43,6 +43,25 @@ def test_the_estimate_corrects_for_what_the_detector_misses():
     assert result.noticed.value == pytest.approx(0.7, abs=0.07)
     # The detector alone would have said much less.
     assert np.mean([c.found for c in cases]) < result.drawn.low
+
+
+def test_two_ways_are_compared_by_the_looks_they_stand_for():
+    rng = np.random.default_rng(9)
+    cases, there = _cases(rng, clips=100, per_clip=60)
+    checked = [(c, "yes" if there[c] else "no") for c in draw(cases, 1500, 0, 0, seed=10)]
+    # The other way finds 90 % of what is there and imagines 10 % of the rest, whatever the detector says.
+    other = {c: bool(rng.random() < (0.9 if there[c] else 0.1)) for c in cases}
+    said = {"other": other, "detector": {c: c.found for c in cases}}
+    result = compare(cases, checked, said, people=True)
+    truth = {way: np.mean([answers[c] == there[c] for c in cases]) for way, answers in said.items()}
+    assert result["other"]["noticed"].value == pytest.approx(0.9, abs=0.04)
+    assert result["detector"]["noticed"].value == pytest.approx(0.7, abs=0.05)
+    assert result["detector"]["right"].value > result["other"]["right"].value
+    for way in said:
+        assert result[way]["agreed"].value == pytest.approx(truth[way], abs=0.04)
+    assert (
+        result["detector"]["better"].low < truth["detector"] - truth["other"] < result["detector"]["better"].high
+    )
 
 
 def test_unsure_answers_are_counted_and_left_out():

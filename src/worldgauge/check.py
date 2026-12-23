@@ -149,6 +149,56 @@ def estimate(
     return Estimate(drawn, noticed, len(ours), len(ours) - len(sure))
 
 
+def compare(
+    every: Sequence[Case],
+    checked: Sequence[tuple[Case, str]],
+    said: Mapping[str, Mapping[Case, bool]],
+    *,
+    people: bool,
+    counted: Sequence[str] = ("yes",),
+    seed: int = 0,
+) -> dict[str, dict[str, Share]]:
+    """How good several ways to find an object are, by the same judged looks.
+
+    `noticed` is the share they find of what is there, `right` the share of what they find that is there, and
+    `agreed` the share of all looks in which they are right either way. Looks and ranges as in `estimate`; a
+    second and later way also gets `better`, by how much it agrees more often than the first.
+    """
+    size = {found: sum(c.group == (people, found) for c in every) for found in (True, False)}
+    sure = [(c, a in counted) for c, a in checked if (c.kind in PEOPLE) == people and a != "unsure"]
+    drives = sorted({c.video.drive for c, _ in sure})
+    # Per way and drive: looks by the group they were drawn from, whether the object is there, what was said.
+    table = np.zeros((len(said), len(drives), 2, 2, 2))
+    for case, there in sure:
+        for way, answers in enumerate(said.values()):
+            table[way, drives.index(case.video.drive), int(case.found), int(there), int(answers[case])] += 1
+
+    def shares(counts: np.ndarray) -> np.ndarray:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            weight = np.array([size[False], size[True]]) / counts.sum((-2, -1))
+            real = (counts * weight[..., None, None]).sum(-3)
+            both = real[..., 1, 1]
+            agreed = (both + real[..., 0, 0]) / real.sum((-2, -1))
+            return np.stack([both / real[..., 1, :].sum(-1), both / real[..., :, 1].sum(-1), agreed])
+
+    rng = np.random.default_rng(seed)
+    value, spread = (
+        shares(counts)
+        for counts in (table.sum(1), table[:, rng.integers(len(drives), size=(10_000, len(drives)))].sum(2))
+    )
+
+    def share(value: float, spread: np.ndarray) -> Share:
+        return Share(float(value), *map(float, np.nanpercentile(spread, (2.5, 97.5))))
+
+    result = {
+        way: {name: share(value[k, i], spread[k, i]) for k, name in enumerate(("noticed", "right", "agreed"))}
+        for i, way in enumerate(said)
+    }
+    for i, way in list(enumerate(said))[1:]:
+        result[way]["better"] = share(value[2, i] - value[2, 0], spread[2, i] - spread[2, 0])
+    return result
+
+
 def kept(key: Iterable[Mapping]) -> dict[str, Case]:
     """The cases in `key.jsonl` by their number."""
     return {
