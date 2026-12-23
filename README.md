@@ -2,6 +2,10 @@
 
 Checks generated driving worlds against the 3D scenes they were made from, object by object.
 
+[![A street from a labelled scene in 3D, painted with the generated video. Seven people who are in the labels but were not found in the video are marked in red.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=crowd)
+
+**[Walk through three of the streets in the browser](https://tranlynhathao.github.io/worldgauge/)**
+
 World models such as NVIDIA Cosmos turn a labelled 3D scene into video, and that video trains the perception of cars and robots. A pedestrian who is in the labels but not in the picture teaches the wrong thing. Worldgauge finds such cases: for every car and person in the scene it works out where the camera should see them, looks there, and says whether they were drawn and how many metres off.
 
 It runs on [Cosmos-Drive-Dreams](https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicle-Cosmos-Drive-Dreams), in which each of 12,000 stretches of road was drawn in seven kinds of weather and light.
