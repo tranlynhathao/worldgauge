@@ -96,7 +96,7 @@ def write(cases: Sequence[Case], store: cosmos.Store, videos: Mapping[cosmos.Vid
 
 @dataclass(frozen=True, slots=True)
 class Share:
-    """A share with the range that holds it in 95 of 100 drawings of other clips."""
+    """A share with the range that holds it in 95 of 100 drawings of other drives."""
 
     value: float
     low: float
@@ -122,17 +122,17 @@ def estimate(
     """What is true of every look, from the few that were judged `yes`, `beside`, `no` or `unsure`.
 
     `beside` is for one of its kind that stands less than the outline's width away from it. Each judged look
-    stands for the looks it was drawn from. Unsure ones are left out. Whole clips are drawn again for the range,
-    as what happens in one clip happens in all of its looks.
+    stands for the looks it was drawn from. Unsure ones are left out. Whole drives are drawn again for the
+    range, as the looks of one drive are much alike.
     """
     size = {found: sum(c.group == (people, found) for c in every) for found in (True, False)}
     ours = [(c, answer) for c, answer in checked if (c.kind in PEOPLE) == people]
-    sure = [(c.video.clip, c.found, answer in counted) for c, answer in ours if answer != "unsure"]
-    clips = sorted({clip for clip, _, _ in sure})
-    # Per clip: judged and there, among the looks that missed their object and among those that found it.
-    table = np.zeros((len(clips), 2, 2))
-    for clip, found, there in sure:
-        table[clips.index(clip), int(found)] += (1, there)
+    sure = [(c.video.drive, c.found, answer in counted) for c, answer in ours if answer != "unsure"]
+    drives = sorted({drive for drive, _, _ in sure})
+    # Per drive: judged and there, among the looks that missed their object and among those that found it.
+    table = np.zeros((len(drives), 2, 2))
+    for drive, found, there in sure:
+        table[drives.index(drive), int(found)] += (1, there)
 
     def shares(counts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -140,7 +140,7 @@ def estimate(
             return there.sum(-1) / (size[False] + size[True]), there[..., 1] / there.sum(-1)
 
     rng = np.random.default_rng(seed)
-    again = table[rng.integers(len(clips), size=(10_000, len(clips)))].sum(1)
+    again = table[rng.integers(len(drives), size=(10_000, len(drives)))].sum(1)
     drawn, noticed = (
         Share(float(value), *map(float, np.nanpercentile(spread, (2.5, 97.5))))
         for value, spread in zip(shares(table.sum(0)), shares(again), strict=True)

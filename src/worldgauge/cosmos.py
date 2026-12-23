@@ -38,6 +38,11 @@ class Video:
         parts = Path(path).stem.split("_")
         return cls("_".join(parts[:3]), int(parts[3]), "_".join(parts[4:]))
 
+    @property
+    def drive(self) -> str:
+        """Clips of one drive differ only in the time that ends their name."""
+        return self.clip.split("_")[0]
+
     def __str__(self) -> str:
         return "_".join(filter(None, (self.clip, str(self.chunk), self.weather)))
 
