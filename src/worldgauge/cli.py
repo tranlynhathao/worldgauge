@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from worldgauge import archive, cosmos, detect, judge
+from worldgauge import archive, check, cosmos, detect, judge
 
 
 def _index(args: argparse.Namespace) -> None:
@@ -100,6 +100,14 @@ def _judge(args: argparse.Namespace) -> None:
             out.writelines(json.dumps(row) + "\n" for row in rows)
 
 
+def _cases(args: argparse.Namespace) -> None:
+    judged = map(json.loads, args.judged.read_text().splitlines())
+    cases = check.draw(check.looks(judged), args.people, args.vehicles, args.twice, args.seed)
+    needed, store = {c.video for c in cases}, cosmos.Store(args.data)
+    entries = [e for e in archive.load_index(args.sample) if cosmos.Video.named(e.name) in needed]
+    check.write(cases, store, store.videos(entries), args.out)
+
+
 def _survey(args: argparse.Namespace) -> None:
     """What there is to ask about in clips drawn at random, from their labels alone."""
     stretches: dict[str, list[int]] = {}
@@ -172,6 +180,17 @@ def main() -> None:
     verdict.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     verdict.add_argument("--out", type=Path, required=True)
     verdict.set_defaults(run=_judge)
+
+    cases = commands.add_parser("cases", help="draw looks at objects for a person to judge by eye")
+    cases.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
+    cases.add_argument("--sample", type=Path, required=True)
+    cases.add_argument("--people", type=int, default=150)
+    cases.add_argument("--vehicles", type=int, default=50)
+    cases.add_argument("--twice", type=int, default=15, help="how many of them are shown a second time")
+    cases.add_argument("--seed", type=int, required=True)
+    cases.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    cases.add_argument("--out", type=Path, required=True)
+    cases.set_defaults(run=_cases)
 
     survey = commands.add_parser("survey", help="list the objects to ask about in clips drawn at random")
     survey.add_argument("--index", type=Path, default=Path("index/conditions.csv.gz"))
