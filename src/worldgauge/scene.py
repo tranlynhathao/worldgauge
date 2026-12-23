@@ -44,17 +44,31 @@ def _unpack(tar: bytes) -> dict[str, bytes]:
         return {m.name.partition(".")[2]: t.extractfile(m).read() for m in t if m.isfile()}
 
 
-def camera_from(intrinsics: np.ndarray) -> _core.Camera:
+@dataclass(frozen=True, slots=True)
+class Lens:
     """The camera of the generated videos: scaled to 1280 pixels across, then cut to 704 lines."""
-    cx, cy, width, height, *rest = map(float, intrinsics)
-    angle, backward = rest[:6], rest[6] if len(rest) > 6 else 1.0
-    if not backward:
-        raise ValueError("this lens is given by the wrong polynomial: from angles to pixels")
-    skew = rest[7:10] if len(rest) >= 10 else (1.0, 0.0, 0.0)
-    scale = WIDTH / width
-    return _core.Camera(
-        (cx, cy), angle, skew, (width, height), scale, (0.0, (height * scale - HEIGHT) / 2), (WIDTH, HEIGHT)
-    )
+
+    centre: tuple[float, float]
+    angle: tuple[float, ...]
+    skew: tuple[float, float, float]
+    calibrated: tuple[float, float]
+    scale: float
+    cropped: tuple[float, float]
+
+    @classmethod
+    def of(cls, intrinsics: np.ndarray) -> Lens:
+        cx, cy, width, height, *rest = map(float, intrinsics)
+        if len(rest) > 6 and not rest[6]:
+            raise ValueError("this lens is given by the wrong polynomial: from angles to pixels")
+        skew = tuple(rest[7:10]) if len(rest) >= 10 else (1.0, 0.0, 0.0)
+        scale = WIDTH / width
+        cropped = (0.0, (height * scale - HEIGHT) / 2)
+        return cls((cx, cy), tuple(rest[:6]), skew, (width, height), scale, cropped)
+
+    def camera(self) -> _core.Camera:
+        return _core.Camera(
+            self.centre, self.angle, self.skew, self.calibrated, self.scale, self.cropped, (WIDTH, HEIGHT)
+        )
 
 
 class Scene:
@@ -64,7 +78,8 @@ class Scene:
         self.clip, self.chunk = clip, chunk
         self._objects, self._poses = _unpack(objects), _unpack(poses)
         lens = _unpack(intrinsics)[f"ftheta_intrinsic.{CAMERA}.npy"]
-        self.camera = camera_from(np.load(io.BytesIO(lens), allow_pickle=False))
+        self.lens = Lens.of(np.load(io.BytesIO(lens), allow_pickle=False))
+        self.camera = self.lens.camera()
         self._cached: dict[int, list[Object]] = {}
 
     def _label(self, frame: int) -> int:

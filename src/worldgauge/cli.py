@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from worldgauge import archive, check, cosmos, detect, judge
+from worldgauge import archive, check, cosmos, detect, judge, stage
 
 
 def _index(args: argparse.Namespace) -> None:
@@ -108,6 +108,19 @@ def _cases(args: argparse.Namespace) -> None:
     check.write(cases, store, store.videos(entries), args.out)
 
 
+def _stage(args: argparse.Namespace) -> None:
+    store = cosmos.Store(args.data)
+    entries = [
+        e
+        for e in archive.load_index(args.sample)
+        if (v := cosmos.Video.named(e.name)).clip.startswith(args.clip) and v.chunk == args.chunk
+    ]
+    videos = store.videos(entries)
+    [clip] = {v.clip for v in videos}
+    findings = map(json.loads, args.judged.read_text().splitlines())
+    stage.write(store.scene(clip, args.chunk), videos, findings, args.out)
+
+
 def _survey(args: argparse.Namespace) -> None:
     """What there is to ask about in clips drawn at random, from their labels alone."""
     stretches: dict[str, list[int]] = {}
@@ -191,6 +204,15 @@ def main() -> None:
     cases.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     cases.add_argument("--out", type=Path, required=True)
     cases.set_defaults(run=_cases)
+
+    show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web")
+    show.add_argument("--sample", type=Path, required=True)
+    show.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
+    show.add_argument("--clip", required=True, help="the start of its name is enough")
+    show.add_argument("--chunk", type=int, choices=(0, 1), required=True)
+    show.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    show.add_argument("--out", type=Path, required=True)
+    show.set_defaults(run=_stage)
 
     survey = commands.add_parser("survey", help="list the objects to ask about in clips drawn at random")
     survey.add_argument("--index", type=Path, default=Path("index/conditions.csv.gz"))

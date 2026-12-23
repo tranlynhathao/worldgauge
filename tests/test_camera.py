@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from worldgauge import _core
-from worldgauge.scene import HEIGHT, WIDTH, camera_from
+from worldgauge.scene import HEIGHT, WIDTH, Lens
 
 # A real lens of the dataset's front camera, rounded: 1920 x 1080, 120 degrees across.
 LENS = np.array([958.57, 759.57, 1920, 1080, 0, 0.001056, 0, 0, 0, 0, 1])
@@ -10,7 +10,7 @@ LENS = np.array([958.57, 759.57, 1920, 1080, 0, 0.001056, 0, 0, 0, 0, 1])
 
 @pytest.fixture
 def camera() -> _core.Camera:
-    return camera_from(LENS)
+    return Lens.of(LENS).camera()
 
 
 def box(x: float, y: float, z: float) -> np.ndarray:

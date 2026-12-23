@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Worldgauge</title>
+<meta name="description" content="Generated driving videos, checked against the 3D scenes they were made from, object by object.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <section id="world" aria-label="The street in 3D">
+    <canvas id="cloud" tabindex="0" aria-label="The street in 3D. Drag to turn it, scroll to come closer."></canvas>
+    <header>
+      <h1>Worldgauge</h1>
+      <p>A world model drew this street from a labelled 3D scene. Red marks who is in the labels but was not found in the video.</p>
+    </header>
+    <p id="wait" role="status">Loading the street</p>
+    <div id="controls">
+      <button id="play" type="button" aria-label="Play"></button>
+      <input id="time" type="range" min="0" max="120" value="0" aria-label="Moment in the video">
+      <button id="reset" type="button">Reset view</button>
+    </div>
+  </section>
+  <aside>
+    <div id="picture"><canvas id="video" width="1280" height="704" aria-label="The generated video, with an outline where each object should be"></canvas></div>
+    <div id="weathers" role="radiogroup" aria-label="Which of the seven videos"></div>
+    <p id="said" aria-live="polite"></p>
+    <div id="table"><table><thead></thead><tbody></tbody></table></div>
+    <p class="key"><i class="found"></i> found <i class="partly"></i> now and then <i class="gone"></i> not found</p>
+    <footer>
+      <p>Found means that a detector, D-FINE, saw it in the right place in at least three quarters of the frames in which it should be in plain view. The detector misses some people itself.</p>
+      <p>Videos, labels and LiDAR: <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicle-Cosmos-Drive-Dreams">Cosmos-Drive-Dreams</a>, NVIDIA, CC BY 4.0. The videos are compressed further here. Built on NVIDIA Cosmos.</p>
+    </footer>
+  </aside>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

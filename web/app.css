@@ -1,0 +1,52 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fff, #16181a); --ink: light-dark(#15181b, #f1f2f2); --soft: light-dark(#5a6269, #a3abb1);
+  --line: light-dark(#dfe3e6, #2f3438); --found: light-dark(#15181b, #f1f2f2); --partly: light-dark(#aab2b8, #6b747b); --gone: #ec2f25;
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 Barlow, "Helvetica Neue", Arial, sans-serif; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(360px, 34vw, 520px); height: 100dvh; }
+#world { position: relative; overflow: hidden; background: #8b9399; }
+#cloud { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#cloud:active { cursor: grabbing; }
+header { position: absolute; inset: 0 0 auto; padding: 24px 28px 60px; pointer-events: none; color: #fff; background: linear-gradient(#000a, #0000); }
+h1 { font: 600 clamp(34px, 4vw, 54px)/1 "Barlow Condensed", Barlow, sans-serif; margin: 0 0 8px; }
+header p { margin: 0; max-width: 46ch; font-size: 17px; font-weight: 500; }
+#wait { position: absolute; inset: auto 0 45%; text-align: center; color: #fff; font-weight: 600; margin: 0; pointer-events: none; }
+#wait:empty { display: none; }
+#controls { position: absolute; inset: auto 20px 20px; display: flex; gap: 14px; align-items: center; padding: 8px 14px 8px 8px; border-radius: 12px; background: var(--paper); }
+button { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; border-radius: 8px; min-height: 44px; padding: 4px 12px; cursor: pointer; }
+button:hover { background: var(--line); }
+:focus-visible { outline: 3px solid var(--gone); outline-offset: 2px; }
+#play { width: 44px; padding: 0; display: grid; place-items: center; background: var(--ink); color: var(--paper); }
+#play::before { content: ""; border: solid transparent; border-width: 8px 0 8px 13px; border-left-color: currentColor; margin-left: 3px; }
+#play.on::before { border: solid currentColor; border-width: 0 5px; width: 15px; height: 15px; margin: 0; }
+#time { flex: 1; accent-color: var(--ink); height: 28px; }
+#reset { white-space: nowrap; }
+aside { overflow-y: auto; border-left: 1px solid var(--line); }
+#picture { position: sticky; top: 0; z-index: 1; background: #000; line-height: 0; }
+#video { width: 100%; height: auto; }
+#weathers { display: flex; flex-wrap: wrap; gap: 4px; padding: 12px 16px 0; }
+#weathers button { padding: 4px 10px; min-height: 40px; font-weight: 500; }
+#weathers [aria-checked=true] { background: var(--ink); color: var(--paper); }
+#said { margin: 14px 24px 6px; font-size: 20px; line-height: 1.35; font-weight: 500; text-wrap: pretty; min-height: 2.7em; }
+#table { padding: 0 12px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 0 2px; height: 44px; text-align: center; font-weight: 500; }
+th { height: 34px; font-size: 14px; color: var(--soft); }
+th:first-child, td:first-child { text-align: left; padding-left: 12px; white-space: nowrap; }
+tbody tr { cursor: pointer; border-top: 1px solid var(--line); }
+tbody tr:hover, tbody tr[aria-selected=true] { background: var(--line); }
+td small { color: var(--soft); font-size: 14px; margin-left: 6px; }
+.now { background: light-dark(#f1f3f4, #202427); }
+i { display: inline-block; width: 13px; height: 13px; border-radius: 50%; vertical-align: -1px; }
+.found { background: var(--found); } .partly { border: 3px solid var(--partly); } .gone { background: var(--gone); border-radius: 2px; }
+.key { margin: 12px 24px; color: var(--soft); font-size: 14px; } .key i { margin: 0 4px 0 12px; } .key i:first-child { margin-left: 0; }
+footer { margin: 20px 24px 28px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--soft); font-size: 14px; }
+footer p { margin: 0 0 8px; } a { color: inherit; }
+@media (max-width: 860px) {
+  main { display: block; height: auto; }
+  #world { height: 62svh; } aside { border: 0; overflow: visible; }
+  header { padding: 16px 18px 40px; } header p { font-size: 15px; }
+  #controls { inset: auto 10px 10px; } #said { margin-inline: 18px; font-size: 18px; } .key, footer { margin-inline: 18px; } #table { padding: 0 6px; }
+}

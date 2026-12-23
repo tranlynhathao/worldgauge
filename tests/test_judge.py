@@ -5,7 +5,7 @@ import pytest
 
 from worldgauge.detect import Detection
 from worldgauge.judge import Rules, judge
-from worldgauge.scene import Object, Scene, camera_from
+from worldgauge.scene import Lens, Object, Scene
 
 LENS = np.array([958.57, 759.57, 1920, 1080, 0, 0.001056, 0, 0, 0, 0, 1])
 FRAMES = range(5, 121, 10)
@@ -15,7 +15,7 @@ class Road(Scene):
     """Camera 1.5 m above the ground at the origin, looking along x; z is up."""
 
     def __init__(self, things: dict[str, tuple[str, float, float]]):
-        self.camera = camera_from(LENS)
+        self.camera = Lens.of(LENS).camera()
         self._things = things
 
     def camera_pose(self, frame: int) -> np.ndarray:
