@@ -1,0 +1,18 @@
+[package]
+name = "worldgauge-python"
+description = "worldgauge-core for Python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+test = false
+doc = false
+
+[dependencies]
+numpy = "0.30"
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+worldgauge-core = { path = "../core" }

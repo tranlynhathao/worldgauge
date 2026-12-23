@@ -1,0 +1,13 @@
+[package]
+name = "worldgauge-core"
+description = "Reads files out of the middle of a .tar.gz, and works out what a camera should see of a scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm = "0.2" # the same bits on every platform, which the system's functions do not promise
+
+[dev-dependencies]
+flate2 = "1"
