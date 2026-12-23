@@ -1,16 +1,25 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import itertools
 import json
 import sys
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
-from worldgauge import archive, check, cosmos, detect, judge, stage
+from worldgauge import archive, check, cosmos, detect, judge, lidar, stage
+from worldgauge.scene import FRAMES
+
+
+def _rows(path: Path) -> Iterator[dict]:
+    """The lines of a JSON Lines file, which may be compressed."""
+    with gzip.open(path, "rt") if path.suffix == ".gz" else path.open() as lines:
+        yield from map(json.loads, lines)
 
 
 def _index(args: argparse.Namespace) -> None:
@@ -27,7 +36,7 @@ def _index(args: argparse.Namespace) -> None:
 
 def _with_people(survey: Path, metres: float) -> set[tuple[str, int]]:
     """The stretches in which someone on foot or on two wheels comes this close, at least 40 pixels tall."""
-    rows = map(json.loads, survey.read_text().splitlines())
+    rows = _rows(survey)
     return {
         (row["clip"], row["chunk"])
         for row in rows
@@ -100,8 +109,37 @@ def _judge(args: argparse.Namespace) -> None:
             out.writelines(json.dumps(row) + "\n" for row in rows)
 
 
+def _witness(args: argparse.Namespace) -> None:
+    """How much of every object that was asked about the real car's LiDAR could see."""
+    asked: dict[tuple[str, int], dict[int, set[str]]] = {}
+    for look in check.looks(_rows(args.judged)):
+        asked.setdefault((look.video.clip, look.video.chunk), {}).setdefault(look.frame, set()).add(look.object)
+    store = cosmos.Store(args.data)
+
+    def one(stretch: tuple[str, int]) -> list[dict]:
+        clip, chunk = stretch
+        scene, start = store.scene(clip, chunk), FRAMES * chunk
+        frames: dict[int, list[int]] = {}
+        for frame in asked[stretch]:
+            label = lidar.nearest(start + frame, start + FRAMES - 1)
+            frames.setdefault(max(label, -(-start // lidar.EVERY) * lidar.EVERY), []).append(frame)
+        rows = []
+        for sweep in lidar.sweeps(clip, frames):
+            things = {o.id: o for o in scene.objects(sweep.label - start)}
+            for frame in frames[sweep.label]:
+                for key in sorted(asked[stretch][frame] & things.keys()):
+                    seen = lidar.beams(sweep, things[key])
+                    row = {"clip": clip, "chunk": chunk, "frame": frame, "object": key, "towards": seen.towards}
+                    rows.append(row | {"before": seen.before, "on": seen.on})
+        return rows
+
+    with ThreadPoolExecutor(5) as pool, args.out.open("w") as out:
+        for rows in pool.map(one, sorted(asked)):
+            out.writelines(json.dumps(row) + "\n" for row in rows)
+
+
 def _cases(args: argparse.Namespace) -> None:
-    judged = map(json.loads, args.judged.read_text().splitlines())
+    judged = _rows(args.judged)
     cases = check.draw(check.looks(judged), args.people, args.vehicles, args.twice, args.seed)
     needed, store = {c.video for c in cases}, cosmos.Store(args.data)
     entries = [e for e in archive.load_index(args.sample) if cosmos.Video.named(e.name) in needed]
@@ -117,7 +155,7 @@ def _stage(args: argparse.Namespace) -> None:
     ]
     videos = store.videos(entries)
     [clip] = {v.clip for v in videos}
-    findings = map(json.loads, args.judged.read_text().splitlines())
+    findings = _rows(args.judged)
     stage.write(store.scene(clip, args.chunk), videos, findings, args.out)
 
 
@@ -193,6 +231,12 @@ def main() -> None:
     verdict.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     verdict.add_argument("--out", type=Path, required=True)
     verdict.set_defaults(run=_judge)
+
+    witness = commands.add_parser("witness", help="ask the real car's LiDAR what hid the objects")
+    witness.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
+    witness.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    witness.add_argument("--out", type=Path, required=True)
+    witness.set_defaults(run=_witness)
 
     cases = commands.add_parser("cases", help="draw looks at objects for a person to judge by eye")
     cases.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
