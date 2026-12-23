@@ -148,7 +148,12 @@ def _cases(args: argparse.Namespace) -> None:
 
 def _trust(args: argparse.Namespace) -> None:
     answers = {row["id"]: row["answer"] for row in _rows(args.answers)}
-    result = check.report(check.looks(_rows(args.judged)), check.kept(_rows(args.cases)), answers)
+    every, cases = check.looks(_rows(args.judged)), check.kept(_rows(args.cases))
+    if args.witness:
+        some = check.in_the_open(_rows(args.judged), _rows(args.witness), args.within)
+        every = [c for c in every if c in some]
+        answers = {number: answer for number, answer in answers.items() if cases[number] in some}
+    result = check.report(every, cases, answers)
     print(json.dumps(result, indent=2))
 
 
@@ -259,6 +264,8 @@ def main() -> None:
     trust.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
     trust.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")
     trust.add_argument("--answers", type=Path, required=True, help="lines of an id and yes, beside, no or unsure")
+    trust.add_argument("--witness", type=Path, help="the output of `witness`: count only what stood in plain view")
+    trust.add_argument("--within", type=float, default=30, help="and this close, in metres")
     trust.set_defaults(run=_trust)
 
     show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web")

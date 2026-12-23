@@ -156,6 +156,17 @@ def kept(key: Iterable[Mapping]) -> dict[str, Case]:
     }
 
 
+def in_the_open(judged: Iterable[Mapping], witness: Iterable[Mapping], metres: float) -> set[Case]:
+    """The looks at objects this close of which at least 70 % of the real LiDAR's beams had a free view."""
+    free = {
+        (w["clip"], w["chunk"], w["object"], w["frame"])
+        for w in witness
+        if w["towards"] >= 15 and w["before"] <= 0.3 * w["towards"]
+    }
+    close = looks(r for r in judged if "object" in r and r["metres"] < metres)
+    return {c for c in close if (c.video.clip, c.video.chunk, c.object, c.frame) in free}
+
+
 def report(every: Sequence[Case], cases: Mapping[str, Case], answers: Mapping[str, str]) -> dict:
     """What the answers say about people and about vehicles, and how often the same picture got the same answer."""
     first: dict[Case, str] = {}

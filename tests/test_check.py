@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from worldgauge.check import Case, draw, estimate, report
+from worldgauge.check import Case, draw, estimate, in_the_open, report
 from worldgauge.cosmos import Store, Video
 
 
@@ -76,6 +76,19 @@ def test_the_report_uses_the_first_answer_and_compares_it_with_the_second():
     assert result["people"]["in place"]["drawn"][0] == estimate(
         cases, [(c, "yes" if there[c] else "no") for c in set(drawn)], people=True
     ).drawn.value.__round__(3)
+
+
+def test_only_what_stood_close_and_in_plain_view_is_kept():
+    row = {"clip": "a", "chunk": 0, "weather": "Rainy", "kind": "Person", "looks": [[5, True], [15, False]]}
+    judged = [
+        row | {"object": "near", "metres": 12.0},
+        row | {"object": "far", "metres": 50.0},
+        {"stranger": "car"},
+    ]
+    beams = {"clip": "a", "chunk": 0, "towards": 100}
+    witness = [beams | {"object": o, "frame": 5, "before": 20} for o in ("near", "far")]
+    witness += [beams | {"object": "near", "frame": 15, "before": 60}]
+    assert in_the_open(judged, witness, 30) == {Case(Video("a", 0, "Rainy"), "near", "Person", 5, True)}
 
 
 def test_a_file_that_many_want_is_fetched_once(tmp_path):
