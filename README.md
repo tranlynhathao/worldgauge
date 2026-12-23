@@ -71,7 +71,18 @@ python3 -m http.server -d build/site
 
 NVIDIA's own [Cosmos Evaluator](https://github.com/NVIDIA/cosmos-evaluator) has an objects check built on the same idea: project the labelled boxes into the video and see whether the object is there, with a segmentation model. It also checks lanes, signs and traffic lights, and runs as a service. [WorldLens](https://arxiv.org/abs/2512.10958) and [Orbia](https://arxiv.org/abs/2610.20693) score whole world models rather than single objects.
 
-Worldgauge is about how far such an answer can be trusted. It gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, and measures by eye how often its own detector is wrong.
+Its rule for scoring an object is published, so the same 200 judged looks can tell how the two ways compare. The model here is [OneFormer](https://huggingface.co/shi-labs/oneformer_cityscapes_swin_large) and not NVIDIA's, whose licence does not allow results to be published: **these are not the results of their tool.** An object counts as drawn from a score of 0.3, below which their documentation says it may be missing.
+
+| In the right place | Finds, of what is there | Right, when it says there | Agrees with the person |
+|---|---|---|---|
+| People, published rule | 85 % (76 to 96) | 80 % (68 to 94) | 90 % (83 to 96) |
+| People, Worldgauge | 76 % (57 to 100) | 75 % (56 to 86) | 87 % (78 to 95) |
+| Vehicles, published rule | 88 % (74 to 98) | 86 % (75 to 96) | 82 % (68 to 92) |
+| Vehicles, Worldgauge | 92 % (85 to 100) | 88 % (76 to 100) | 86 % (73 to 98) |
+
+The published rule did a little better on people and Worldgauge on vehicles, but 200 looks are too few to tell either from chance. `overlap` makes the scores and `compare` the table.
+
+What Worldgauge adds is how far such an answer can be trusted. It gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, and corrects the result by what a person saw.
 
 ## Layout
 
