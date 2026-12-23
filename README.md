@@ -80,7 +80,7 @@ Its rule for scoring an object is published, so the same 200 judged looks can te
 | Vehicles, published rule | 88 % (74 to 98) | 86 % (75 to 96) | 82 % (68 to 92) |
 | Vehicles, Worldgauge | 92 % (85 to 100) | 88 % (76 to 100) | 86 % (73 to 98) |
 
-The published rule did a little better on people and Worldgauge on vehicles, but 200 looks are too few to tell either from chance. `overlap` makes the scores and `compare` the table.
+In the right place, the published rule did a little better on people and Worldgauge on vehicles. When an object just beside its place counts too, the published rule was ahead on both: it agreed with the person in 85 % against 79 % of the looks at people, and in 91 % against 86 % at vehicles. In none of these are 200 looks enough to tell the difference from chance. `overlap` makes the scores and `compare` the table.
 
 What Worldgauge adds is how far such an answer can be trusted. It gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, and corrects the result by what a person saw.
 
