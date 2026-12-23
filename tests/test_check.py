@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from worldgauge.check import Case, draw, estimate
+from worldgauge.check import Case, draw, estimate, report
 from worldgauge.cosmos import Store, Video
 
 
@@ -57,6 +57,25 @@ def test_one_that_stands_beside_its_place_is_counted_only_when_asked_for():
     checked = [(c, "yes" if there[c] else "beside") for c in draw(cases, 100, 0, 0, seed=8)]
     assert estimate(cases, checked, people=True).drawn.value < 0.6
     assert estimate(cases, checked, people=True, counted=("yes", "beside")).drawn.value == 1
+
+
+def test_the_report_uses_the_first_answer_and_compares_it_with_the_second():
+    cases, there = _cases(np.random.default_rng(9))
+    drawn = draw(cases, 100, 0, 10, seed=10)
+    numbered = {f"{i:03}": c for i, c in enumerate(drawn)}
+    answers, seen = {}, set()
+    for number, case in numbered.items():
+        answers[number] = "unsure" if case in seen else "yes" if there[case] else "no"
+        seen.add(case)
+    vehicles = [Case(Video("clip0", 0, "Sunny"), "2", "Automobile", f, True) for f in range(4)]
+    numbered |= {f"v{i}": c for i, c in enumerate(vehicles)}
+    answers |= dict.fromkeys(("v0", "v1", "v2", "v3"), "yes")
+    result = report(cases + vehicles, numbered, answers)
+    assert (result["judged"], result["twice"], result["same"]) == (104, 10, 0)
+    assert result["vehicles"]["found"] == 1
+    assert result["people"]["in place"]["drawn"][0] == estimate(
+        cases, [(c, "yes" if there[c] else "no") for c in set(drawn)], people=True
+    ).drawn.value.__round__(3)
 
 
 def test_a_file_that_many_want_is_fetched_once(tmp_path):

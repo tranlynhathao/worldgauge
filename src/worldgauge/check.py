@@ -7,6 +7,7 @@ judges them is not told which is which, and gets some of them twice.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -146,3 +147,43 @@ def estimate(
         for value, spread in zip(shares(table.sum(0)), shares(again), strict=True)
     )
     return Estimate(drawn, noticed, len(ours), len(ours) - len(sure))
+
+
+def kept(key: Iterable[Mapping]) -> dict[str, Case]:
+    """The cases in `key.jsonl` by their number."""
+    return {
+        r["id"]: Case(cosmos.Video.named(r["video"]), r["object"], r["kind"], r["frame"], r["found"]) for r in key
+    }
+
+
+def report(every: Sequence[Case], cases: Mapping[str, Case], answers: Mapping[str, str]) -> dict:
+    """What the answers say about people and about vehicles, and how often the same picture got the same answer."""
+    first: dict[Case, str] = {}
+    pairs = []
+    for number in sorted(answers):
+        case = cases[number]
+        if case in first:
+            pairs.append((first[case], answers[number]))
+        else:
+            first[case] = answers[number]
+    result: dict = {"judged": len(first), "twice": len(pairs), "same": sum(a == b for a, b in pairs)}
+    for name, people in (("people", True), ("vehicles", False)):
+        ours = [(c, a) for c, a in first.items() if (c.kind in PEOPLE) == people]
+        there = {}
+        for title, counted in (("in place", ("yes",)), ("or beside it", ("yes", "beside"))):
+            e = estimate(every, ours, people=people, counted=counted)
+            there[title] = {
+                k: [round(v, 3) for v in (s.value, s.low, s.high)]
+                for k, s in (("drawn", e.drawn), ("noticed", e.noticed))
+            }
+        looks = [c.found for c in every if (c.kind in PEOPLE) == people]
+        by_finding = {
+            title: dict(Counter(a for c, a in ours if c.found == found))
+            for title, found in (("found", True), ("not found", False))
+        }
+        result[name] = {
+            "looks": len(looks),
+            "found": round(float(np.mean(looks)), 3),
+            "answers": by_finding,
+        } | there
+    return result

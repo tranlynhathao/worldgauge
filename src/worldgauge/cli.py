@@ -146,6 +146,12 @@ def _cases(args: argparse.Namespace) -> None:
     check.write(cases, store, store.videos(entries), args.out)
 
 
+def _trust(args: argparse.Namespace) -> None:
+    answers = {row["id"]: row["answer"] for row in _rows(args.answers)}
+    result = check.report(check.looks(_rows(args.judged)), check.kept(_rows(args.cases)), answers)
+    print(json.dumps(result, indent=2))
+
+
 def _stage(args: argparse.Namespace) -> None:
     store = cosmos.Store(args.data)
     entries = [
@@ -248,6 +254,12 @@ def main() -> None:
     cases.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     cases.add_argument("--out", type=Path, required=True)
     cases.set_defaults(run=_cases)
+
+    trust = commands.add_parser("trust", help="correct what the detector found by what a person saw")
+    trust.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
+    trust.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")
+    trust.add_argument("--answers", type=Path, required=True, help="lines of an id and yes, beside, no or unsure")
+    trust.set_defaults(run=_trust)
 
     show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web")
     show.add_argument("--sample", type=Path, required=True)
