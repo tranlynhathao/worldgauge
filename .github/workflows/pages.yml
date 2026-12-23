@@ -1,0 +1,36 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: [web/**, src/worldgauge/stage.py, src/worldgauge/lidar.py, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+concurrency: { group: pages, cancel-in-progress: false }
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read, pages: write, id-token: write }
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      # The points and videos of the streets, which take some minutes to fetch and prepare.
+      - uses: actions/cache@v5
+        with:
+          path: build/site/stages
+          key: stages-${{ hashFiles('web/streets.json', 'src/worldgauge/stage.py', 'src/worldgauge/lidar.py', 'measurements/*/findings.jsonl.gz') }}
+      - run: uv sync --locked --no-dev
+      - run: web/site.sh
+        env: { WORLDGAUGE: uv run --no-sync worldgauge }
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: build/site }
+      - id: deployment
+        uses: actions/deploy-pages@v5
