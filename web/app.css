@@ -27,7 +27,7 @@ aside { overflow-y: auto; border-left: 1px solid var(--line); }
 #picture { position: sticky; top: 0; z-index: 1; background: #000; line-height: 0; }
 #video { width: 100%; height: auto; }
 #weathers { display: flex; flex-wrap: wrap; gap: 4px; padding: 12px 16px 0; }
-#weathers button { padding: 4px 10px; min-height: 40px; font-weight: 500; }
+#weathers button { padding: 4px 9px; min-height: 40px; font-weight: 500; }
 #weathers [aria-checked=true] { background: var(--ink); color: var(--paper); }
 #said { margin: 14px 24px 6px; font-size: 20px; line-height: 1.35; font-weight: 500; text-wrap: pretty; min-height: 2.7em; }
 #table { padding: 0 12px; }

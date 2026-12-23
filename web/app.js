@@ -1,7 +1,7 @@
 import { View, Lens, edges } from './view.js';
 
 const $ = id => document.getElementById(id);
-const NAMES = { Foggy: 'Fog', Golden_hour: 'Golden hour', Morning: 'Morning', Night: 'Night', Rainy: 'Rain', Snowy: 'Snow', Sunny: 'Sun' };
+const NAMES = { Foggy: 'Fog', Golden_hour: 'Golden', Morning: 'Morning', Night: 'Night', Rainy: 'Rain', Snowy: 'Snow', Sunny: 'Sun' };
 const KINDS = { Person: 'Person', Rider: 'Rider', Automobile: 'Car', Heavy_truck: 'Truck', Bus: 'Bus', Trailer: 'Trailer', Other_vehicle: 'Vehicle', Train_or_tram_car: 'Tram', Trolley_bus: 'Trolley bus' };
 const MISSING = [.925, .184, .145], NORMAL = [1, 1, 1];
 const level = drawn => drawn >= .75 ? 'found' : drawn <= .25 ? 'gone' : 'partly';
@@ -80,11 +80,11 @@ async function start() {
   }
 
   function say() {
-    const o = state.chosen, all = Object.keys(asked[0]?.asked ?? {}), here = asked.filter(x => level(x.asked[state.weather]?.drawn ?? 1) === 'gone');
+    const o = state.chosen, here = asked.filter(x => level(x.asked[state.weather]?.drawn ?? 1) === 'gone');
     if (o) {
       const gone = Object.entries(o.asked).filter(([, a]) => level(a.drawn) === 'gone').length;
       const a = o.asked[state.weather], seen = a.looks.filter(([, found]) => found).length;
-      $('said').textContent = `This ${KINDS[o.kind].toLowerCase()} was found in ${seen} of the ${a.looks.length} frames looked at. It is missing from ${gone} of the ${Object.keys(o.asked).length} videos.`;
+      $('said').textContent = `${KINDS[o.kind]}, ${o.near.toFixed(0)} m away at the closest: found in ${seen} of the ${a.looks.length} frames looked at here, and not found in ${gone} of the ${Object.keys(o.asked).length} videos.`;
     } else {
       const people = here.filter(x => x.kind === 'Person' || x.kind === 'Rider').length;
       $('said').textContent = here.length ? `${here.length} of the ${asked.length} road users that should be in plain view were not found in this video${people ? `, ${people} of them people` : ''}.` : `All ${asked.length} road users that should be in plain view were found in this video.`;
@@ -94,7 +94,7 @@ async function start() {
   function table() {
     const weathers = stage.weathers, [head, body] = [document.querySelector('thead'), document.querySelector('tbody')];
     const cell = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
-    const top = cell('tr'); top.append(cell('th', 'Closest it comes'), ...weathers.map(w => { const th = cell('th', NAMES[w].split(' ')[0]); th.dataset.weather = w; return th; })); head.append(top);
+    const top = cell('tr'); top.append(cell('th', 'Closest it comes'), ...weathers.map(w => { const th = cell('th', NAMES[w]); th.dataset.weather = w; return th; })); head.append(top);
     for (const o of asked) {
       const row = cell('tr'), name = cell('td', KINDS[o.kind]); name.append(cell('small', `${o.near.toFixed(0)} m`)); row.append(name); row.tabIndex = 0;
       for (const w of weathers) {
@@ -102,7 +102,7 @@ async function start() {
         if (a) { const mark = cell('i'); mark.className = level(a.drawn); mark.title = `${NAMES[w]}: ${LEVELS[level(a.drawn)]}`; mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', mark.title); td.append(mark); }
         row.append(td);
       }
-      row.onclick = e => { const w = e.target.closest('[data-weather]')?.dataset.weather; choose(state.chosen === o && (!w || w === state.weather) ? null : o); if (w && w !== state.weather) change(w); };
+      row.onclick = e => { const w = e.target.closest('[data-weather]')?.dataset.weather ?? state.weather; choose(state.chosen === o && w === state.weather ? null : o, w); };
       row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); } };
       o.line = row; body.append(row);
     }
@@ -119,9 +119,12 @@ async function start() {
     for (const o of asked) o.line.setAttribute('aria-selected', state.chosen === o);
   }
 
-  function choose(o) {
-    state.chosen = o; state.aim = null; state.away = o ? 11 : 21; state.pitch = o ? .3 : .42; state.yaw = 0;
-    if (o && !there(o.row)) { const [frame] = o.asked[state.weather].looks[0]; jump(frame); }
+  // Goes to a moment at which the object should be in plain view.
+  async function choose(o, weather = state.weather) {
+    state.chosen = o; state.aim = null; state.away = o ? 12 : 21; state.pitch = o ? .3 : .42; state.yaw = 0;
+    const looks = o?.asked[weather]?.looks.map(([frame]) => frame);
+    if (looks && (state.frame < looks[0] || state.frame > looks.at(-1))) { play(false); state.frame = looks[looks.length >> 1]; }
+    if (weather !== state.weather) await change(weather); else if (looks) await jump(state.frame);
     refresh(); if (screen) overlay(); redraw();
   }
 
