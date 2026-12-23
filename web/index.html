@@ -5,7 +5,7 @@
 <title>Worldgauge</title>
 <meta name="description" content="Generated driving videos, checked against the 3D scenes they were made from, object by object.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600&display=swap">
+<link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -15,6 +15,7 @@
     <header>
       <h1>Worldgauge</h1>
       <p>A world model drew this street from a labelled 3D scene. Red marks who is in the labels but was not found in the video.</p>
+      <select id="street" aria-label="Street"></select>
     </header>
     <p id="wait" role="status">Loading the street</p>
     <div id="controls">

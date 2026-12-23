@@ -9,7 +9,10 @@ const LEVELS = { found: 'found', partly: 'found now and then', gone: 'not found'
 const get = async (url, kind) => { const reply = await fetch(url); if (!reply.ok) throw new Error(`${url}: ${reply.status}`); return reply[kind](); };
 
 async function start() {
-  const folder = `stages/${new URLSearchParams(location.search).get('stage') ?? (await get('stages/list.json', 'json'))[0]}/`;
+  const streets = await get('stages/list.json', 'json'), wanted = new URLSearchParams(location.search).get('street');
+  const street = streets.find(s => s.name === wanted) ?? streets[0], folder = `stages/${street.name}/`;
+  for (const { name, title } of streets) $('street').append(new Option(title, name, false, name === street.name));
+  $('street').onchange = e => { location.search = '?street=' + e.target.value; };
   const [stage, points, packed] = await Promise.all([get(folder + 'stage.json', 'json'), get(folder + 'points.bin', 'arrayBuffer'), get(folder + 'poses.bin', 'arrayBuffer')]);
   const poses = new Float32Array(packed), pose = (thing, frame) => poses.subarray((thing*stage.frames + frame)*12, (thing*stage.frames + frame + 1)*12);
   const view = new View($('cloud'), stage, points, poses), lens = new Lens(stage.lens, stage.size);
@@ -79,12 +82,15 @@ async function start() {
     view.lines(list);
   }
 
+  // What the real car's LiDAR says about it: trees and walls hide people too, and have no label.
+  const freely = o => o.free === undefined ? '' : o.free >= .7 ? ' On the real drive it stood in plain view.' : o.free >= .3 ? ' On the real drive something hid a part of it.' : ' On the real drive something without a label hid most of it.';
+
   function say() {
     const o = state.chosen, here = asked.filter(x => level(x.asked[state.weather]?.drawn ?? 1) === 'gone');
     if (o) {
       const gone = Object.entries(o.asked).filter(([, a]) => level(a.drawn) === 'gone').length;
       const a = o.asked[state.weather], seen = a.looks.filter(([, found]) => found).length;
-      $('said').textContent = `${KINDS[o.kind]}, ${o.near.toFixed(0)} m away at the closest: found in ${seen} of the ${a.looks.length} frames looked at here, and not found in ${gone} of the ${Object.keys(o.asked).length} videos.`;
+      $('said').textContent = `${KINDS[o.kind]}, ${o.near.toFixed(0)} m away at the closest: found in ${seen} of the ${a.looks.length} frames looked at here, and not found in ${gone} of the ${Object.keys(o.asked).length} videos.${freely(o)}`;
     } else {
       const people = here.filter(x => x.kind === 'Person' || x.kind === 'Rider').length;
       $('said').textContent = here.length ? `${here.length} of the ${asked.length} road users that should be in plain view were not found in this video${people ? `, ${people} of them people` : ''}.` : `All ${asked.length} road users that should be in plain view were found in this video.`;
