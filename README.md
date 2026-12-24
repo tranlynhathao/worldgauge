@@ -12,19 +12,30 @@ It runs on [Cosmos-Drive-Dreams](https://huggingface.co/datasets/nvidia/Physical
 
 ## What it found
 
-**Cosmos left out about half of the people it was told to draw, and few of the vehicles.** This is the share of the looks at an object in which it was really in the video:
+**Cosmos leaves out many of the people it is told to draw, and more of them in snow, in rain and at night.** This is what became of the same 91 people in seven kinds of weather and light:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/weather.dark.svg">
+  <img src="docs/weather.light.svg" width="830" alt="Of the same 91 people, 49 % are missing in snow, 47 % in rain, 45 % at night, 44 % in fog, 37 % in the golden hour, 36 % in the sun and 31 % in the morning. Found were 33, 25, 31, 41, 35, 41 and 52 %. The others are there at times, or it cannot be told.">
+</picture>
+
+Each of 20 stretches of road was drawn seven times from the same labels, so what differs between the bars is the weather. In rain, in snow and at night 47 % of the people are missing, in the morning and in the sun 34 %. That is 14 points more (5 to 20), and most of it is in the distance: beyond 30 m 69 % are missing against 40 %. Videos of bad weather are generated because real drives in it are rare, and they are the ones that most often have a person in their labels whom nobody can see. Two of the 15 drives, which are in the viewer, gave the idea for this comparison. Without them it is 57 % against 45 %, and that difference could still be chance (0 to 21).
+
+**Close to the car, about half of the people and nearly all of the vehicles are there.** This is the share of the looks at an object in which it was really in the video, corrected by a person, who judged 200 of the looks without knowing what the detector had said:
 
 | | People | in the right place | Vehicles | in the right place |
 |---|---|---|---|---|
 | In plain view on the real drive, within 30 m | **51 %** (42 to 61) | 34 % (24 to 46) | **93 %** (87 to 100) | 85 % (82 to 94) |
 | Everything the labels say can be seen well | 40 % (31 to 52) | 27 % (19 to 37) | 82 % (76 to 87) | 70 % (62 to 80) |
 
-An object that is not in its place but less than its own width beside it counts as drawn. These are 9,408 looks at 180 objects in 140 videos: 20 stretches of road with people in them, from 13 drives, each in seven versions. A detector looked at all of them. A person then judged 200 looks at random without knowing what the detector had said, and the table is corrected by their answers. The ranges hold 95 of 100 results when whole drives are drawn again.
+An object that is not in its place but less than its own width beside it counts as drawn. These are 9,408 looks at 180 objects in the same 140 videos. The ranges hold 95 of 100 results when whole drives are drawn again.
 
-What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The videos are those of the dataset, so nothing here is about newer Cosmos models. The judge has become more careful since, as told [below](#how-it-works), and the viewer shows what the new one says. The files in `measurements/people` give the table again as it was measured, and the second row without `--witness`:
+What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The table is from an earlier judge, which had one model and fewer frames, and the chart is from the one that is told [below](#how-it-works). The videos are those of the dataset, so nothing here is about newer Cosmos models. The files in `measurements/people` give both again, and the second row of the table without `--witness`:
 
 ```sh
 cd measurements/people
+uv run worldgauge judge --found found.jsonl.gz --confirmed confirmed.jsonl.gz --out judged.jsonl
+uv run worldgauge tally --judged judged.jsonl
 uv run worldgauge trust --judged findings.jsonl.gz --cases cases.jsonl --answers answers.jsonl --witness witness.jsonl.gz
 ```
 
@@ -35,19 +46,22 @@ uv run worldgauge trust --judged findings.jsonl.gz --cases cases.jsonl --answers
 
 ## How far to trust it
 
-A judge that errs now and then is of use only to those who know how often. Worldgauge tests itself with people who are not real, from both sides:
+A judge that errs now and then is of use only to those who know how often. Worldgauge tests itself with people who are not real, from both sides, and with a person's answers:
 
-| Test on the 21 videos in the viewer | The judge should | It did |
+| Test | The judge should | It did |
 |---|---|---|
 | 798 made-up people in the labels | not find them | called 12 of them drawn (**1.5 %**) |
 | 441 made-up vehicles in the labels | not find them | called none of them drawn |
 | 725 people pasted into the 79 places where somebody is missing | see them | saw **98 %**, and in every place at least three quarters |
+| 200 looks that a person judged without knowing its answer | say the same | did in 143 of 152 (**94 %**), and in 36 it could not tell |
 
 **Made-up people.** Each is one of the scene's own road users, up to 8 m further along their way or 3 m beside it, where the scene has nobody. The judge does not know which labels are made up, and nobody told Cosmos to draw these, so whoever it finds for one is a mistake. Proteomics counts its false matches this way ([Elias and Gygi, 2007](https://doi.org/10.1038/nmeth1019)).
 
 **Pasted people.** Wherever somebody is missing, people whom Cosmos drew elsewhere are cut out and pasted in, as large as they should be there and in the light and haze of that place, and both models look again. "Missing" stands only if they see at least three quarters of them. Choose a red mark in the viewer to see the empty place next to the same place with somebody in it.
 
-Both tests are about the judge and not about Cosmos. The people who are pasted are ones that both models had been sure of, so somebody whom Cosmos draws badly is harder to see than they are. And how far a figure may stand from its place was settled with the made-up people of these same videos.
+**A person's answers.** The looks were drawn at random from all 140 videos, and in 12 of them the person was not sure. The other tests are on the 21 videos in the viewer.
+
+All of these are about the judge and not about Cosmos. The people who are pasted are ones that both models had been sure of, so somebody whom Cosmos draws badly is harder to see than they are. And how far a figure may stand from its place was settled with the made-up people of these same videos, and with the person's answers known, so in other videos the judge may err more often.
 
 ## Use
 

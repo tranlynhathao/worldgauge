@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 HERE = Path(__file__).parent
-NAMES = {"Foggy": "Fog", "Golden_hour": "Golden hour", "Night": "Night", "Rainy": "Rain", "Snowy": "Snow"}
+NAMES = {"Foggy": "Fog", "Golden_hour": "Golden hour", "Rainy": "Rain", "Snowy": "Snow", "Sunny": "Sun"}
 PARTS = {"missing": "missing", "at times": "there at times", "unclear": "cannot be told", "drawn": "found"}
 LIGHT = {"ink": "#1f2328", "soft": "#59636e", "missing": "#e0352b", "at times": "#e89a08", "unclear": "#d5dade"}
 DARK = {"ink": "#f0f6fc", "soft": "#9198a1", "missing": "#e5453b", "at times": "#d28e05", "unclear": "#3b434b"}
@@ -22,14 +22,13 @@ def drawn(tally: dict, colour: dict) -> str:
         x += 46 + 7.4 * len(name)
     for i, (weather, said) in enumerate(weathers):
         y, x, every = TOP + i * ROW, LEFT, sum(said[part] for part in PARTS)
-        name = NAMES.get(weather, weather.removesuffix("ny") if weather == "Sunny" else weather)
+        name = NAMES.get(weather, weather)
         out.append(f'<text x="{LEFT - 14}" y="{y + 15}" text-anchor="end" fill="{colour["ink"]}">{name}</text>')
         for part in PARTS:
             wide = WIDE * said[part] / every
             if wide > 3:
-                out.append(
-                    f'<rect x="{x:.1f}" y="{y}" width="{wide - 2:.1f}" height="{BAR}" rx="3" fill="{colour[part]}"/>'
-                )
+                size = f'width="{wide - 2:.1f}" height="{BAR}" rx="3"'
+                out.append(f'<rect x="{x:.1f}" y="{y}" {size} fill="{colour[part]}"/>')
             if part in ("missing", "drawn") and wide > 60:
                 share = f"{100 * said[part] / every:.0f} %"
                 out.append(f'<text x="{x + 9:.1f}" y="{y + 15}" fill="#fff" font-weight="600">{share}</text>')
