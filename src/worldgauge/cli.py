@@ -6,15 +6,16 @@ import itertools
 import json
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
-from worldgauge import archive, check, cosmos, detect, judge, lidar, overlap, road, stage, street
-from worldgauge.scene import FRAMES, HEIGHT, WIDTH
+from worldgauge import archive, check, cosmos, decoy, detect, judge, lidar, overlap, paste, road, stage, street
+from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Scene
 
 _CLOSER = judge.Rules(share=0.3, height=16, margin=0)  # who is worth a closer look
 
@@ -72,6 +73,17 @@ def _wanted(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video,
     return _videos(args, store) if args.clip else store.videos(archive.load_index(args.sample)[part - 1 :: parts])
 
 
+def _small(scene: Scene, frame: int) -> list[tuple[int, int, int]]:
+    """Squares of the frame to look closer at: all places where the scene has somebody small."""
+    kinds = {o.id: o.kind for o in scene.objects(frame)}
+    outlines = [
+        sight.outline
+        for key, sight in scene.look(frame).items()
+        if kinds[key] in judge.MATCHES and judge.in_question(sight, _CLOSER)
+    ]
+    return detect.closer(outlines, WIDTH, HEIGHT)
+
+
 def _detect(args: argparse.Namespace) -> None:
     """Looks at whole frames, and closer at every place where the scene has somebody small."""
     store, detector = cosmos.Store(args.data), detect.Detector(args.model)
@@ -80,16 +92,9 @@ def _detect(args: argparse.Namespace) -> None:
         for video, path in _wanted(args, store).items():
             started, scene = time.monotonic(), store.scene(video.clip, video.chunk)
             for i, frame in detect.frames(path, range(args.every // 2, FRAMES, args.every)):
-                kinds = {o.id: o.kind for o in scene.objects(i)}
-                small = [
-                    sight.outline
-                    for key, sight in scene.look(i).items()
-                    if kinds[key] in judge.MATCHES and judge.in_question(sight, _CLOSER)
-                ]
-                squares = detect.closer(small, WIDTH, HEIGHT) if args.closer else ()
                 found = [
                     [d.kind, round(d.score, 3), [round(float(v), 1) for v in d.box]]
-                    for d in detector(frame, squares=squares)
+                    for d in detector(frame, squares=_small(scene, i) if args.closer else ())
                 ]
                 out.write(json.dumps({"video": str(video), "frame": i, "found": found}) + "\n")
             print(f"{video}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
@@ -114,6 +119,7 @@ def _findings(video: cosmos.Video, verdict: judge.Verdict) -> list[dict]:
             | {"object": f.object, "kind": f.kind, "metres": round(f.distance, 1), "state": f.state}
             | {"drawn": round(f.drawn, 3), "looks": [[look.frame, look.there] for look in f.looks]}
             | {"boxes": [_beside(look) for look in f.looks], "rival": f.rival if f.state == "unclear" else None}
+            | {"pasted": f.pasted}
             | {"shift": shift and [round(shift.right, 2), round(shift.beyond, 2), round(shift.doubt, 2)]}
         )
     for s in verdict.strangers:
@@ -143,16 +149,29 @@ def _seen(found: Path, confirmed: Path | None = None) -> tuple[Seen, Filled]:
     return seen, filled
 
 
-def _judge(args: argparse.Namespace) -> None:
-    """One line per object and video, and one per road user that the scene does not have."""
-    (seen, filled), store = _seen(args.found, args.confirmed), cosmos.Store(args.data)
+def _verdicts(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video, Callable[[], list[dict]]]:
+    """What there is to say of each video, from all that was found in it."""
+    seen, filled = _seen(args.found, args.confirmed)
+    pasted: dict[tuple[str, str], list[bool]] = {}
+    for row in _rows(args.pasted) if args.pasted else ():
+        found = row["score"] > 0 or row["shown"] >= judge.Rules().shown
+        pasted.setdefault((row["video"], row["object"]), []).append(found)
 
     def one(video: cosmos.Video) -> list[dict]:
-        scene = store.scene(video.clip, video.chunk)
-        return _findings(video, judge.judge(scene, seen[video], filled=filled.get(video)))
+        verdict = judge.judge(store.scene(video.clip, video.chunk), seen[video], filled=filled.get(video))
+        for f in verdict.findings:
+            if looks := pasted.get((str(video), f.object)):
+                f.pasted = sum(looks), len(looks)
+        return _findings(video, verdict)
+
+    return {video: partial(one, video) for video in sorted(seen)}
+
+
+def _judge(args: argparse.Namespace) -> None:
+    """One line per object and video, and one per road user that the scene does not have."""
 
     with ThreadPoolExecutor(8) as pool, args.out.open("w") as out:
-        for rows in pool.map(one, sorted(seen)):
+        for rows in pool.map(lambda verdict: verdict(), _verdicts(args, cosmos.Store(args.data)).values()):
             out.writelines(json.dumps(row) + "\n" for row in rows)
 
 
@@ -239,25 +258,35 @@ def _segment(args: argparse.Namespace) -> None:
             print(f"{video} {i}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
 
-def _confirm(args: argparse.Namespace) -> None:
-    """For every frame, how much of each detection and of each object's place shows somebody."""
+def _classes(folder: Path, video: cosmos.Video, frame: int) -> np.ndarray:
+    """What every pixel of a frame shows, as `segment` wrote it."""
     from PIL import Image
 
+    return np.asarray(Image.open(folder / str(video) / f"{frame:03}.png"))
+
+
+def _places(scene: Scene, frame: int, every: list[np.ndarray]) -> list[dict[str, float]]:
+    """How much of each object's place shows somebody, in the same frame of several videos."""
+    kinds = {o.id: o.kind for o in scene.objects(frame) if o.kind in judge.MATCHES}
+    places = {key: place for key, place in scene.boxes(frame).items() if key in kinds and place.any()}
+    return [
+        {key: round(overlap.filled(classes[place], kinds[key]), 3) for key, place in places.items()}
+        for classes in every
+    ]
+
+
+def _confirm(args: argparse.Namespace) -> None:
+    """For every frame, how much of each detection and of each object's place shows somebody."""
     (seen, _), store = _seen(args.found), cosmos.Store(args.data)
 
     def one(video: cosmos.Video) -> list[dict]:
         rows, scene = [], store.scene(video.clip, video.chunk)
         for frame, found in sorted(seen[video].items()):
-            classes = np.asarray(Image.open(args.segments / str(video) / f"{frame:03}.png"))
-            kinds = {o.id: o.kind for o in scene.objects(frame)}
+            classes = _classes(args.segments, video, frame)
             boxes = [np.r_[np.floor(d.box[:2]), np.ceil(d.box[2:])].clip(0).astype(int) for d in found]
             inside = [classes[top:bottom, left:right] for left, top, right, bottom in boxes]
             shares = [round(overlap.filled(part, d.kind), 3) for part, d in zip(inside, found, strict=True)]
-            places = {
-                key: round(overlap.filled(classes[place], kinds[key]), 3)
-                for key, place in scene.boxes(frame).items()
-                if kinds[key] in judge.MATCHES and place.any()
-            }
+            [places] = _places(scene, frame, [classes])
             rows.append({"video": str(video), "frame": frame, "found": shares, "places": places})
         return rows
 
@@ -265,6 +294,99 @@ def _confirm(args: argparse.Namespace) -> None:
     with ThreadPoolExecutor(4) as pool, gzip.open(args.out, "wt") as out:
         for rows in pool.map(one, videos):
             out.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+def _cutouts(args: argparse.Namespace) -> None:
+    """People whom the generator drew, out of a few frames of each video."""
+    (seen, _), store = _seen(args.found, args.confirmed), cosmos.Store(args.data)
+    rng, cutouts = np.random.default_rng(args.seed), []
+    for video, path in store.videos(archive.load_index(args.sample)).items():
+        boxes = {frame: some for frame, found in seen[video].items() if (some := paste.standing(found))}
+        frames = rng.permutation(sorted(boxes))[: args.frames].tolist()
+        for i, frame in detect.frames(path, frames):
+            classes = _classes(args.segments, video, i)
+            cutouts += [c for box in boxes[i] if (c := paste.cut(str(video), i, frame, classes, box))]
+    paste.save(cutouts, args.out)
+    print(f"{len(cutouts)} people")
+
+
+def _paste(args: argparse.Namespace) -> None:
+    """Pastes people where somebody is missing, and has both models look again."""
+    from PIL import Image
+
+    (seen, filled), store = _seen(args.found, args.confirmed), cosmos.Store(args.data)
+    detector, segment = detect.Detector(args.model), overlap.Segmenter()
+    cutouts = paste.load(args.cutouts)
+    for folder in (args.out.parent, *([args.keep] if args.keep else [])):
+        folder.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w") as out:
+        for video, path in _wanted(args, store).items():
+            scene, rng = (
+                store.scene(video.clip, video.chunk),
+                np.random.default_rng([args.seed, *str(video).encode()]),
+            )
+            findings = judge.judge(scene, seen[video], filled=filled.get(video)).findings
+            gone = {
+                f.object: (f.kind, {look.frame: look for look in f.looks if look.there is False})
+                for f in findings
+                if f.state == "missing" and f.kind in ("Person", "Rider")
+            }
+            wanted = paste.chosen({key: sorted(looks) for key, (_, looks) in gone.items()}, args.looks)
+            for i, frame in detect.frames(path, wanted):
+                started = time.monotonic()
+                here = {key: looks[i] for key, (_, looks) in gone.items() if i in looks}
+                sights, shapes, boxes, lent = scene.look(i), scene.boxes(i), {}, {}
+                for key, look in sorted(here.items(), key=lambda item: -item[1].distance):
+                    hidden, high = paste.hidden(sights, shapes, key, gone), look.outline[3] - look.outline[1]
+                    lent[key] = paste.alike(cutouts, video.weather, high, rng)
+                    boxes[key] = paste.place(lent[key], look.outline)
+                    frame = paste.pasted(frame, lent[key], look.outline, hidden)
+                if args.keep:
+                    Image.fromarray(frame).save(args.keep / f"{video}_{i:03}.png")
+                found, [places] = detector(frame, squares=_small(scene, i)), _places(scene, i, [segment(frame)])
+                for key, box in boxes.items():
+                    row = {"video": str(video), "frame": i, "object": key}
+                    row |= {"from": [lent[key].video, lent[key].frame], "box": box.round(1).tolist()}
+                    row |= {"score": round(paste.found(box, found, gone[key][0]), 3), "shown": places.get(key, 0)}
+                    out.write(json.dumps(row) + "\n")
+                print(f"{video} {i}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+
+
+def _decoys(args: argparse.Namespace) -> None:
+    """What the judge says of road users who are made up."""
+    (seen, _), store = _seen(args.found, args.confirmed), cosmos.Store(args.data)
+    stretches: dict[tuple[str, int], list[cosmos.Video]] = {}
+    for video in sorted(seen):
+        if not args.segments or (args.segments / str(video)).is_dir():
+            stretches.setdefault((video.clip, video.chunk), []).append(video)
+
+    def one(job: tuple[tuple[str, int], int]) -> list[dict]:
+        (clip, chunk), draw = job
+        videos, scene = stretches[clip, chunk], store.scene(clip, chunk)
+        frames = sorted(set().union(*(seen[video] for video in videos)))
+        made = decoy.among(scene, frames, np.random.default_rng([args.seed, draw, chunk, *clip.encode()]))
+        filled: Filled = {video: {} for video in videos}
+        for frame in frames if args.segments else ():
+            here = [video for video in videos if frame in seen[video]]
+            places = _places(made, frame, [_classes(args.segments, video, frame) for video in here])
+            for video, shares in zip(here, places, strict=True):
+                filled[video][frame] = shares
+        rows = []
+        for video in videos:
+            for f in judge.judge(made, seen[video], filled=filled[video]).findings:
+                if f.object.startswith(decoy.MARK):
+                    of = f.object.removeprefix(decoy.MARK)
+                    row = {"clip": clip, "chunk": chunk, "weather": video.weather, "draw": draw, "decoy": of}
+                    row |= {"kind": f.kind, "ahead": made.steps[of][0], "left": made.steps[of][1]}
+                    rows.append(row | {"metres": round(f.distance, 1), "state": f.state, "rival": f.rival})
+        return rows
+
+    every: list[dict] = []
+    with ThreadPoolExecutor(4) as pool, args.out.open("w") as out:
+        for rows in pool.map(one, itertools.product(sorted(stretches), range(args.draws))):
+            out.writelines(json.dumps(row) + "\n" for row in rows)
+            every += rows
+    print(json.dumps(decoy.report(every, _rows(args.judged) if args.judged else ()), indent=2))
 
 
 def _compare(args: argparse.Namespace) -> None:
@@ -300,12 +422,39 @@ def _videos(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video,
 
 
 def _stage(args: argparse.Namespace) -> None:
-    store, (seen, filled) = cosmos.Store(args.data), _seen(args.found, args.confirmed)
-    videos = _videos(args, store)
+    store = cosmos.Store(args.data)
+    videos, verdicts = _videos(args, store), _verdicts(args, store)
     scene = store.scene(next(iter(videos)).clip, args.chunk)
-    verdicts = {video: judge.judge(scene, seen[video], filled=filled.get(video)) for video in videos}
-    findings = [row for video, verdict in verdicts.items() for row in _findings(video, verdict)]
-    stage.write(scene, videos, findings, args.out)
+    keys = stage.write(scene, videos, [row for video in videos for row in verdicts[video]()], args.out)
+    if args.pasted:
+        _proofs(args, scene, videos, keys)
+
+
+def _proofs(
+    args: argparse.Namespace, scene: Scene, videos: Mapping[cosmos.Video, Path], keys: Sequence[str]
+) -> None:
+    """A picture for everybody who is missing: their place, and the same with somebody pasted into it."""
+    cutouts, rows, (seen, _) = paste.load(args.cutouts), list(_rows(args.pasted)), _seen(args.found)
+    for video, path in videos.items():
+        best: dict[str, tuple[float, dict]] = {}  # where both models see them well, and no others are near
+        for row in (row for row in rows if row["video"] == str(video)):
+            left, top, right, bottom = row["box"]
+            others = [d.box for d in seen[video][row["frame"]] if d.kind == "person" and d.score > 0.3]
+            gaps = [max(box[0] - right, left - box[2], 0) / (bottom - top) for box in others]
+            inside = min(left, WIDTH - right) > bottom - top
+            clear = row["score"] + row["shown"] + min([0.5, *gaps]) + 0.5 * inside
+            if clear > best.get(row["object"], (-1,))[0]:
+                best[row["object"]] = clear, row
+        for i, frame in detect.frames(path, {row["frame"] for _, row in best.values()}):
+            sights, shapes = scene.look(i), scene.boxes(i)
+            for key, (_, row) in best.items():
+                if row["frame"] == i:
+                    outline, box = sights[key].outline, np.array(row["box"])
+                    lent = [c for c in cutouts if [c.video, c.frame] == row["from"]]
+                    one = min(lent, key=lambda c: np.abs(paste.place(c, outline) - box).sum())
+                    after = paste.pasted(frame, one, outline, paste.hidden(sights, shapes, key, best))
+                    name = f"{video.weather}.{keys.index(key)}.webp"
+                    paste.pair(frame, after, box).save(args.out / name, quality=80, method=6)
 
 
 def _prepare(args: argparse.Namespace) -> None:
@@ -479,6 +628,9 @@ def main() -> None:
     verdict.add_argument(
         "--confirmed", type=Path, help="the output of `confirm`, to say only what both models see"
     )
+    verdict.add_argument(
+        "--pasted", type=Path, help="that of `paste`, to call nobody missing who would be overlooked"
+    )
     verdict.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     verdict.add_argument("--out", type=Path, required=True)
     verdict.set_defaults(run=_judge)
@@ -535,6 +687,47 @@ def main() -> None:
     both.add_argument("--out", type=Path, required=True, help="ends in .jsonl.gz")
     both.set_defaults(run=_confirm)
 
+    people = commands.add_parser("cutouts", help="cut people whom the generator drew out of its videos")
+    people.add_argument("--sample", type=Path, required=True)
+    people.add_argument("--found", type=Path, required=True, help="the output of `detect`, or a folder with it")
+    people.add_argument("--confirmed", type=Path, required=True, help="the output of `confirm`")
+    people.add_argument("--segments", type=Path, required=True, help="that of `segment`")
+    people.add_argument("--frames", type=int, default=4, help="of each video to take them from")
+    people.add_argument("--seed", type=int, default=0)
+    people.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    people.add_argument("--out", type=Path, required=True, help="ends in .png")
+    people.set_defaults(run=_cutouts)
+
+    proof = commands.add_parser("paste", help="see whether the missing would have been seen, had they been drawn")
+    proof.add_argument("--sample", type=Path, required=True)
+    proof.add_argument("--clip", help="only this stretch of road; the start of its name is enough")
+    proof.add_argument("--chunk", type=int, choices=(0, 1))
+    proof.add_argument("--weather", choices=cosmos.WEATHERS)
+    proof.add_argument("--part", type=_part, default=(1, 1), help="only this share of the videos, like 1/4")
+    proof.add_argument("--found", type=Path, required=True, help="the output of `detect`, or a folder with it")
+    proof.add_argument("--confirmed", type=Path, required=True, help="the output of `confirm`")
+    proof.add_argument("--cutouts", type=Path, required=True, help="the output of `cutouts`")
+    proof.add_argument("--model", type=Path, required=True, help="as for `detect`")
+    proof.add_argument("--looks", type=int, default=8, help="in how many frames somebody is pasted in each place")
+    proof.add_argument("--seed", type=int, default=0)
+    proof.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    proof.add_argument("--keep", type=Path, help="a folder for the frames with the pasted people")
+    proof.add_argument("--out", type=Path, required=True)
+    proof.set_defaults(run=_paste)
+
+    fooled = commands.add_parser("decoys", help="see how often the judge finds road users who are made up")
+    fooled.add_argument("--found", type=Path, required=True, help="the output of `detect`, or a folder with it")
+    fooled.add_argument("--confirmed", type=Path, help="the output of `confirm`, and with it")
+    fooled.add_argument("--segments", type=Path, help="that of `segment`, so that the second model is asked too")
+    fooled.add_argument(
+        "--judged", type=Path, help="the output of `judge`, to say how many of its finds are wrong"
+    )
+    fooled.add_argument("--draws", type=int, default=4, help="how often every road user gets a decoy")
+    fooled.add_argument("--seed", type=int, default=0)
+    fooled.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    fooled.add_argument("--out", type=Path, required=True)
+    fooled.set_defaults(run=_decoys)
+
     against = commands.add_parser("compare", help="which of the two ways is right more often, by the judged looks")
     against.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
     against.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")
@@ -546,6 +739,8 @@ def main() -> None:
     show.add_argument("--sample", type=Path, required=True)
     show.add_argument("--found", type=Path, required=True, help="the output of `detect`")
     show.add_argument("--confirmed", type=Path, help="the output of `confirm`")
+    show.add_argument("--pasted", type=Path, help="the output of `paste`")
+    show.add_argument("--cutouts", type=Path, help="and that of `cutouts`, to show both side by side")
     show.add_argument("--clip", required=True, help="the start of its name is enough")
     show.add_argument("--chunk", type=int, choices=(0, 1), required=True)
     show.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")

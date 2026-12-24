@@ -121,8 +121,9 @@ def write(
     out: Path,
     *,
     every: int = 6,
-) -> None:
-    """Everything the viewer needs to show this stretch, from its videos and the output of `judge`."""
+) -> list[str]:
+    """Everything the viewer needs to show this stretch, from its videos and the output of `judge`. Gives the
+    names of the objects in the order in which the viewer has them."""
     out.mkdir(parents=True, exist_ok=True)
     kinds, near = {}, {}
     for frame in range(0, FRAMES, 5):
@@ -135,7 +136,9 @@ def write(
     asked: dict[str, dict] = {}
     for row in findings:
         if "object" in row and (row["clip"], row["chunk"]) == (scene.clip, scene.chunk):
-            kept = {k: row[k] for k in ("state", "looks", "boxes", "shift", "rival") if row[k] is not None}
+            kept = {
+                k: row[k] for k in ("state", "looks", "boxes", "shift", "rival", "pasted") if row[k] is not None
+            }
             asked.setdefault(row["object"], {})[row["weather"]] = kept
     weathers = sorted(video.weather for video in videos)
     with ThreadPoolExecutor(3) as pool:  # the points come over the network while the videos are made
@@ -157,3 +160,4 @@ def write(
     stage = {"clip": scene.clip, "chunk": scene.chunk, "frames": FRAMES, "rate": RATE, "size": [WIDTH, HEIGHT]}
     stage |= {"weathers": weathers, "lens": table(scene.lens), "points": points, "objects": objects}
     (out / "stage.json").write_text(json.dumps(stage))
+    return ids

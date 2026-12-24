@@ -53,7 +53,7 @@ class Rules:
     aside: float = 0.8  # metres to the left or right, for one drawn beside it,
     lower: float = 0.7  # metres up or down the picture,
     taller: float = 1.7  # and times as high or as low; the three count together
-    astray: float = 2.5  # times as far, for one who is left over
+    astray: float = 2.0  # times as far, for one who is left over: fewer decoys pass for drawn than with more
     sure: float = 0.5  # how sure the detector must be of somebody in a tenth of the frames in which it finds them
     habit: float = 2.0  # what it counts for to have been found for sure in all other frames, if two could be meant
     shown: float = 0.1  # how much of a place the second model must see somebody in for somebody to be there,
@@ -98,6 +98,7 @@ class Finding:
     object: str
     kind: str
     looks: list[Look] = field(default_factory=list)
+    pasted: tuple[int, int] | None = None  # how many were seen, of how many who were pasted in its place
 
     @property
     def drawn(self) -> float:
@@ -110,17 +111,18 @@ class Finding:
         looks = len(self.looks)
         there, nobody = (sum(look.there is answer for look in self.looks) for answer in (True, False))
         if 4 * nobody >= 3 * looks and 8 * there <= looks:
-            return "missing"
+            seen, pasted = self.pasted or (0, 0)  # where they are overlooked too, nobody is known to be missing
+            return "missing" if 4 * seen >= 3 * pasted else "unclear"
         if 2 * there >= looks and there >= 3 * nobody:
             return "drawn"
         return "at times" if there and nobody and 2 * (there + nobody) >= looks else "unclear"
 
     @property
     def rival(self) -> str | None:
-        """The neighbour that somebody drawn once stands for as well, in at least half of the looks. One of the two
-        is missing then, and there is no telling which."""
+        """The neighbour whose figure is the only one here, in at least three quarters of the looks. If two are
+        drawn as one, one of them is missing, and there is no telling which."""
         (key, times), *_ = Counter(look.rival for look in self.looks if look.rival).most_common(1) or [(None, 0)]
-        return key if 2 * times >= len(self.looks) else None
+        return key if 4 * times >= 3 * len(self.looks) and not self.drawn else None
 
     @property
     def distance(self) -> float:
@@ -171,7 +173,8 @@ def _matches(thing: Object) -> frozenset[str]:
     return MATCHES[thing.kind] | (_VEHICLES if closed else frozenset())
 
 
-def _agreement(a: np.ndarray, b: np.ndarray) -> float:
+def agreement(a: np.ndarray, b: np.ndarray) -> float:
+    """The shared area of two boxes over their joint area."""
     across = min(a[2], b[2]) - max(a[0], b[0])
     down = min(a[3], b[3]) - max(a[1], b[1])
     if across <= 0 or down <= 0:
@@ -213,8 +216,8 @@ def _apart(sight: Sight, height: float, box: np.ndarray, rules: Rules) -> np.nda
 
 def _misfit(apart: np.ndarray, outline: np.ndarray, box: np.ndarray, rules: Rules) -> float:
     """How badly a detection fits an object. From 1 on it is another one."""
-    far, agreement = float(np.linalg.norm(apart)), _agreement(outline, box)
-    return min(far, 1 - agreement) if agreement >= rules.agreement else far
+    far, shared = float(np.linalg.norm(apart)), agreement(outline, box)
+    return min(far, 1 - shared) if shared >= rules.agreement else far
 
 
 def _cheapest(cost: np.ndarray) -> np.ndarray:

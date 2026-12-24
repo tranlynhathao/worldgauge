@@ -19,6 +19,7 @@ THERE = 0.3  # below this, says the evaluator's documentation, the object may be
 
 # Cityscapes' classes by their number.
 _PERSON, _RIDER, _CAR, _TRUCK, _BUS, _TRAIN, _MOTORCYCLE, _BICYCLE = range(11, 19)
+PEOPLE = (_PERSON, _RIDER)
 _ALIVE = frozenset({"Person", "Rider", "person", "bicycle", "motorcycle"})  # as labels and detectors call them
 
 
