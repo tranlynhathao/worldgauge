@@ -43,6 +43,9 @@ _MOVABLE = _PEOPLE + _VEHICLES
 _BONNET, _SIGN = 1, 7
 
 
+TRIAL: dict = {}
+
+
 @dataclass
 class Cloud:
     """Gaussians. `thing` says which of the street's things each belongs to."""
@@ -583,18 +586,16 @@ def _post(
     sides = (np.linalg.norm(pixels[:, 12:-12] - side, axis=-1) for side in (pixels[:, :-24], pixels[:, 24:]))
     unlike, share = np.minimum(*sides), ((heights - heights[0]) / np.ptp(heights))[:, None]
     upper, foot = (v.ravel() for v in np.meshgrid(np.arange(-6, 7), np.arange(-22, 23)))
-    across = (
-        foot + (upper - foot) * share + len(steps) // 2
-    )  # by how many steps each line is aside, at every height
+    # By how many steps each line is aside, at every height.
+    across = foot + (upper - foot) * share + len(steps) // 2
     clear = np.median(unlike[np.arange(len(unlike))[:, None], (across[seen] - 12).round().astype(int)], 0)
-    best = clear.argmax()
-    if clear[best] < 0.05:
+    if clear.max() < 0.05:
         return None
-    across = across[:, best]
+    across = across[:, clear > 0.95 * clear.max()].mean(1)  # the middle of those that are as good as the best
     along = pixels[np.arange(len(pixels))[:, None], (across[seen, None] + np.arange(-8, 9)).round().astype(int)]
     colour = np.median(along[:, 7:10].reshape(-1, 3), 0)
-    like = np.median(np.linalg.norm(along - colour, axis=-1), 0) < 0.5 * clear[best]
-    half = np.clip(0.005 * like.sum(), 0.02, 0.1)
+    like = np.median(np.linalg.norm(along - colour, axis=-1), 0) < 0.5 * clear.max()
+    half = np.clip(0.005 * sum(np.argmin(np.r_[side, False]) for side in (like[8::-1], like[9:])), 0.02, 0.1)
     columns = np.linspace(-1, 1, max(3, round(half / 0.0075))) * half
     where = (across - len(steps) // 2)[:, None] * 0.01 + columns
     place = np.r_[middle[:2], 0] + where[..., None] * aside + heights[:, None, None] * np.array([0, 0, 1])
@@ -864,6 +865,7 @@ def build(
     classes: np.ndarray,
     frames: Mapping[int, np.ndarray],
     earth: Ground,
+    away: np.ndarray | None = None,
 ) -> Street:
     """Sorts out what the network gave. `classes` are those of Cityscapes for its pixels, and `earth` is the ground
     as the real drive measured it."""
@@ -895,11 +897,24 @@ def build(
         reach = np.linalg.norm(position - seen_from, axis=-1)
         # The ground is where the LiDAR measured it. The network has it higher or lower by some decimetres.
         flat = np.isin(what, _GROUND) & ~bonnet
-        further = earth.meets(pose[:3, 3], (rays @ pose[:3, :3].T)[flat.ravel()]) / reach[flat]
-        further = np.where((further > 0.5) & (further < 2), further, 1).astype(np.float32)
-        position[flat] = seen_from + (position[flat] - seen_from) * further[:, None]
-        given["size"][j][flat] *= further[:, None]
-        reach[flat] *= further
+        true = earth.meets(pose[:3, 3], (rays @ pose[:3, :3].T)[flat.ravel()])
+        moved = np.ones((HIGH, WIDE), np.float32)
+        if away is not None:
+            near = (true > 5) & (true < 40) & np.isfinite(away[j][flat])
+            scale = np.median(true[near] / away[j][flat][near])
+            spread = np.median(np.abs(np.log(true[near] / away[j][flat][near] / scale)))
+            print("key", int(frame), "scale", round(float(scale), 3), "spread", round(float(spread), 3), int(near.sum()))
+            moved = np.where(np.isfinite(away[j]) & (what != _SKY) & ~bonnet, away[j] * scale / reach, 1).astype(np.float32)
+            if TRIAL.get("only"):  # where the two disagree
+                moved = np.where(np.abs(np.log(moved)) > float(TRIAL["only"]), moved, 1).astype(np.float32)
+        further = true / reach[flat]
+        moved[flat] = np.where((further > 0.5) & (further < 2), further, moved[flat])
+        position[:] = seen_from + (position - seen_from) * moved[..., None]
+        given["size"][j] *= moved[..., None]
+        reach = reach * moved
+        if TRIAL.get("floor"):
+            stands = ~np.isin(what, (*_GROUND, _SKY)) & ~bonnet & (np.abs(np.log(moved)) > float(TRIAL.get("from", 0.2)))
+            opacity[stands] = np.maximum(opacity[stands], float(TRIAL["floor"]))
         torn = _torn(position - seen_from, what == _SKY) & ~np.isin(what, _THIN)
         opacity *= _airy(what, frames[frame][row, column].reshape(HIGH, WIDE, 3).astype(np.float32) / 255)
         pulled = _pulled(reach, what).ravel()

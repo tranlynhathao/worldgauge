@@ -1,4 +1,4 @@
-# Trial: builds every street from what was kept of the network, and draws it.
+# Trial: measures the distances once more with a second network, and builds every street with them.
 name: Overlap
 
 on:
@@ -7,6 +7,8 @@ on:
       streets: { description: Which ones, required: true }
       run: { description: The run that kept the output of the network, required: true }
       steps: { description: Steps of the fit, default: "0" }
+      tries: { description: What to build, default: "network" }
+      deep: { description: An earlier run that kept the distances, default: "" }
 
 permissions: { contents: read, actions: read }
 
@@ -14,7 +16,7 @@ jobs:
   look:
     name: Look ${{ matrix.street }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: { street: "${{ fromJSON(inputs.streets) }}" }
@@ -25,6 +27,25 @@ jobs:
       - run: uv pip install scipy==1.16.3
       - uses: actions/download-artifact@v7
         with: { name: "given-${{ matrix.street }}", path: given, run-id: "${{ inputs.run }}", github-token: "${{ github.token }}" }
-      - run: uv run --no-sync python trial/look.py "${{ matrix.street }}" given look ${{ inputs.steps }}
-      - uses: actions/upload-artifact@v7
+      - if: inputs.deep == ''
+        uses: actions/checkout@v7
+        with: { repository: ByteDance-Seed/depth-anything-3, ref: 3d835ec1a5802d64a8b8b15f817a1ab54809bfe4, path: deep-code }
+      - if: inputs.deep == ''
+        run: |
+          uv pip install --torch-backend cpu torch==2.9.1 einops==0.8.1 omegaconf==2.3.0 addict==2.4.0 safetensors==0.6.2
+          mkdir -p weights deep
+          at=https://huggingface.co/depth-anything/DA3-BASE/resolve/f4a6c9b3c95e41c82048423d3493a81ec3fa810e
+          curl -sSfL --retry 5 -o weights/config.json $at/config.json
+          curl -sSfL --retry 5 -o weights/model.safetensors $at/model.safetensors
+          echo "e01067dc1659613083d9145a9a2547ccdbe6ccbbf83c4fe7b3e8a4e2bdae78b5  weights/model.safetensors" | sha256sum -c
+          uv run --no-sync python trial/deep.py "${{ matrix.street }}" deep-code weights "deep/${{ matrix.street }}.npz" data given
+      - if: inputs.deep == ''
+        uses: actions/upload-artifact@v7
+        with: { name: "deep-${{ matrix.street }}", path: deep, retention-days: 14 }
+      - if: inputs.deep != ''
+        uses: actions/download-artifact@v7
+        with: { name: "deep-${{ matrix.street }}", path: deep, run-id: "${{ inputs.deep }}", github-token: "${{ github.token }}" }
+      - run: DEEP="deep/${{ matrix.street }}.npz" TRIES="${{ inputs.tries }}" uv run --no-sync python trial/look.py "${{ matrix.street }}" given look ${{ inputs.steps }}
+      - if: always()
+        uses: actions/upload-artifact@v7
         with: { name: "look-${{ matrix.street }}", path: look, retention-days: 7 }

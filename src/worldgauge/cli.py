@@ -541,7 +541,7 @@ def _rebuild(args: argparse.Namespace) -> None:
     [(video, path)] = _videos(args, store).items()
     unseen = set(range(5, FRAMES, 10)) - set(street.KEYS)
     frames = dict(detect.frames(path, sorted({*range(0, FRAMES, 2), *map(int, street.KEYS), *unseen})))
-    classes, scene = street.classes(frames), store.scene(video.clip, video.chunk)
+    classes, scene = street.outlined(street.classes(frames), frames), store.scene(video.clip, video.chunk)
     way = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
     earth = lidar.Ground.under(np.concatenate([lidar.still(s, scene) for s in lidar.along(scene)]), way)
     with np.load(args.network) as rebuilt:
