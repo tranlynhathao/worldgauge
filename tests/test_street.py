@@ -1,5 +1,6 @@
 """The street on a world made by hand, of which every pixel is known."""
 
+import io
 import json
 import shutil
 import subprocess
@@ -210,25 +211,67 @@ def test_fitting_brings_it_closer(built):
     assert street.alike(fitted, view) > street.alike(world, view)
 
 
-def test_a_film_shows_what_a_camera_without_bend_sees(tmp_path, monkeypatch):
+def test_a_picture_without_bend_shows_what_a_camera_there_sees(tmp_path):
+    from PIL import Image
+
+    drive, frame = Drive(), 40
+    places = (street.straight(drive, 1024, 576).reshape(-1, 2) + 1) * (WIDTH / 2, HEIGHT / 2)
+    picture = drive.paint(frame, places)[1].reshape(576, 1024, 3)
+    Image.fromarray((picture * 255).round().astype(np.uint8)).save(tmp_path / "040.jpg", quality=97)
+    (tmp_path / "stood.json").write_text(json.dumps(street.stood(drive)[[frame]].tolist()))
+    [view] = street.views(tmp_path)
+    there = Elsewhere(view.pose, view.lens).picture(frame) / 255
+    assert view.frame == frame and np.abs(there - view.picture / 255).mean() < 0.01
+
+
+@pytest.mark.parametrize("moving", [False, True])
+def test_a_film_keeps_its_pictures_and_how_far_away_things_are(tmp_path, monkeypatch, moving):
+    import av
     from PIL import Image
 
     monkeypatch.syspath_prepend(WEB.parent / "rebuild")
     monkeypatch.delitem(sys.modules, "film", raising=False)
     import film
 
-    drive, frame = Drive(), 40
-    places = (street.straight(drive, 1024, 576).reshape(-1, 2) + 1) * (WIDTH / 2, HEIGHT / 2)
-    picture = drive.paint(frame, places)[1].reshape(576, 1024, 3)
-    Image.fromarray((picture * 255).round().astype(np.uint8)).save(tmp_path / "000.png")
-    (tmp_path / "stood.json").write_text(json.dumps(street.stood(drive)[[frame]].tolist()))
-    film.main(str(tmp_path), str(tmp_path / "stood.json"), str(tmp_path / "film"))
-    [packed] = street.views(tmp_path / "film")
-    (tmp_path / "000.jpg").write_bytes((tmp_path / "000.png").read_bytes())
-    [single] = street.views(tmp_path)
-    for view in (packed, single):
-        there = Elsewhere(view.pose, view.lens).picture(frame) / 255
-        assert np.abs(there - view.picture / 255).mean() < 0.01
+    count, high, wide = 15, 72, 128
+    y, x = np.mgrid[:high, :wide]
+    pictures = [np.stack([x + 3 * i, 2 * y + i, 200 - x], -1).clip(0, 255).astype(np.uint8) for i in range(count)]
+    far = np.arange(count * 9 * 16).reshape(count, 9, 16).astype(np.uint8)
+    for i, picture in enumerate(pictures):
+        Image.fromarray(picture).save(tmp_path / f"{i:03}.png")
+    given = [{"at": 2 * i, "stood": [i + 0.25, *range(11)]} for i in range(count)]
+    (tmp_path / "views.json").write_text(json.dumps({"map": [16, 9], "pictures": given}))
+    far.tofile(tmp_path / "far.bin")
+    monkeypatch.setattr(
+        sys, "argv", ["film", *[str(tmp_path)] * 2, str(tmp_path / "x.film"), *["--moving"] * moving]
+    )
+    film.main()
+
+    data = (tmp_path / "x.film").read_bytes()
+    start = 8 + int.from_bytes(data[4:8], "little")
+    about = json.loads(data[8:start])
+    assert data[:4] == b"WGFM" and start % 4 == 0 and about["size"] == [wide, high]
+    assert [p[0] for p in about["pictures"]] == [2 * i for i in range(count)]
+    assert [p[2:] for p in about["pictures"]] == [view["stood"] for view in given]
+    sheet = np.asarray(Image.open(io.BytesIO(data[start:][: about["map"][2]])).convert("L"))
+    for i in range(count):
+        np.testing.assert_array_equal(sheet[i // 8 * 9 :][:9, i % 8 * 16 :][:, :16], far[i])
+    parts = film.taken(tmp_path / "x.film")[1]
+    assert sum(map(len, parts)) == len(data) - start - about["map"][2]
+    if moving:
+        assert about["codec"].startswith("avc1.") and about["alone"] == 12
+        # The last pictures can be read from the last one that stands alone, without those before it.
+        with av.open(io.BytesIO(b"".join(parts[12:])), format="h264") as rest:
+            seen = [
+                frame.reformat(format="rgb24", src_colorspace="ITU709").to_ndarray()
+                for frame in rest.decode(video=0)
+            ]
+        kept = pictures[12:]
+    else:
+        kept, seen = pictures, [np.asarray(Image.open(io.BytesIO(part)).convert("RGB")) for part in parts]
+    assert len(seen) == len(kept)
+    for one, other in zip(seen, kept, strict=True):
+        assert np.abs(one.astype(int) - other).mean() < 4
 
 
 def test_the_viewer_is_photographed_where_it_looks_at_somebody(built):

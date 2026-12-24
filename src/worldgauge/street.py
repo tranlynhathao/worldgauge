@@ -7,12 +7,11 @@ lens. Lengths are in metres, axes are those of the labels, and the origin is whe
 
 from __future__ import annotations
 
-import io
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
-from itertools import islice, pairwise
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -402,28 +401,16 @@ class View:
         return ~street.bonnet[y.clip(0, HEIGHT - 1), x.clip(0, WIDTH - 1)]
 
 
-def views(path: Path, every: int = 1) -> Iterator[View]:
-    """Pictures that cameras without bend took, one radian high, and where these stood: as `rebuild/film.py` packs
-    them, one for every frame, or in a folder and named after their frames."""
+def views(folder: Path, every: int = 1) -> Iterator[View]:
+    """Pictures that cameras without bend took, one radian high. Their names tell the frames, and `stood.json`
+    where each one stood."""
     from PIL import Image
 
-    if path.is_dir():
-        files = sorted(path.glob("[0-9]*.jpg"))
-        frames, given = [int(f.stem[:3]) for f in files], [f.read_bytes() for f in files]
-        stood = np.array(json.loads((path / "stood.json").read_text())).reshape(-1, 4, 3)
-        turns = stood[:, 1:].transpose(0, 2, 1)
-    else:
-        data = path.read_bytes()
-        frames = range(int(np.frombuffer(data, "<u4", 1)[0]))
-        count = len(frames)
-        stood = np.frombuffer(data, "<f4", 12 * count, 12).reshape(count, 4, 3).astype(float)
-        turns = stood[:, 1:]
-        ends = 12 + 52 * count + np.cumsum([0, *np.frombuffer(data, "<u4", count, 12 + 48 * count)])
-        given = [data[start:end] for start, end in pairwise(ends)]
-    for frame, place, turn, picture in islice(zip(frames, stood[:, 0], turns, given, strict=True), 0, None, every):
+    stood = json.loads((folder / "stood.json").read_text())
+    for path, at in islice(zip(sorted(folder.glob("[0-9]*.jpg")), stood, strict=True), 0, None, every):
         pose = np.eye(4)
-        pose[:3, :3], pose[:3, 3] = turn * (1, -1, 1), place  # its axes are right, up and ahead
-        yield View.straight(frame, pose, np.asarray(Image.open(io.BytesIO(picture)).convert("RGB")))
+        pose[:3, 3], pose[:3, :3] = at[:3], np.reshape(at[3:], (3, 3)).T * (1, -1, 1)  # its right, up and ahead
+        yield View.straight(int(path.stem[:3]), pose, np.asarray(Image.open(path).convert("RGB")))
 
 
 def lookouts(street: Street, chosen: Mapping[str, Sequence[int]]) -> list[tuple[int, np.ndarray]]:
