@@ -12,6 +12,7 @@
 <main>
   <section id="stage" aria-label="The street in 3D">
     <canvas id="world" tabindex="0" aria-label="The street in 3D. Drag to look around, scroll to come closer, steer with the left and right arrow keys."></canvas>
+    <canvas id="end" aria-hidden="true"></canvas>
     <div id="tags"></div>
     <header>
       <h1>Worldgauge</h1>
@@ -24,6 +25,7 @@
       <div id="weathers" class="choice" role="radiogroup" aria-label="Which of the seven videos"></div>
       <div class="bar">
         <button id="play" type="button" aria-label="Play"></button>
+        <button id="pace" type="button" aria-pressed="false" aria-label="Slow motion">½×</button>
         <input id="time" type="range" min="0" max="120" step="any" value="0" aria-label="Moment in the video">
         <div class="pair">
           <div id="cameras" class="choice" role="radiogroup" aria-label="Camera"></div>
@@ -33,7 +35,7 @@
     </div>
   </section>
   <aside>
-    <div id="picture"><canvas id="video" width="1280" height="704" aria-label="The generated video, with a green box around each road user who was found and a red one where somebody is missing"></canvas><span>The video Cosmos made</span></div>
+    <div id="picture"><div id="video"></div><canvas id="marks" width="1280" height="704" aria-hidden="true"></canvas><span>The video Cosmos made</span></div>
     <p class="key"><i class="found"></i> found <i class="partly"></i> at times <i class="gone"></i> missing <i class="unclear">?</i> cannot be told</p>
     <p id="said" aria-live="polite"></p>
     <div id="table"><table><thead></thead><tbody></tbody></table></div>

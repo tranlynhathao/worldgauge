@@ -7,13 +7,14 @@
     uv run rebuild/film.py PICTURES VIEWS OUT [--moving]
 
 A film starts with "WGFM", the length of the text that follows, and that text, in JSON: the size of the pictures,
-the size and the length of the map, and for each picture the frame it belongs to, its length, and where it was taken
-from (the place, then the camera's right, up and ahead). After it come the map and the pictures. The map holds how
-far away things are, 8 pictures to a row: 1 to 254 for 1 m to 400 m in even steps of its logarithm, 255 for the sky,
-and 0 where the edge of something is.
+the size and the length of the map, and for each picture the frame it belongs to, its length, and where it was
+taken from (the place, then the camera's right, up and ahead). After it come the map and the pictures. The map holds
+how far away things are, 8 pictures to a row: 1 to 254 for 1 m to 400 m in even steps of its logarithm, 255 for the
+sky, and 0 where the edge of something is.
 
 Pictures that follow each other are packed as a video in H.264, which phones and computers decode in hardware. The
-text then has the name of the codec, and says how many pictures there are from one that can be read alone to the next.
+text then has the name of the codec, and says how many pictures there are from one that can be read alone to the
+next.
 """
 
 import argparse
