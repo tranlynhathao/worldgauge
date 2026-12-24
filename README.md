@@ -2,7 +2,7 @@
 
 Checks generated driving worlds against the 3D scenes they were made from, object by object.
 
-[![A street from a labelled scene in 3D, painted with the generated video. Seven people who are in the labels but were not found in the video are marked in red.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=crowd)
+[![The viewer. A car drives along an avenue that was rebuilt in 3D from a generated video, and a red figure with the words Missing person, 47 m stands where the labels have somebody and the video does not. Beside it are that video and a table of who was found in each of seven weathers.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=avenue)
 
 **[Walk through three of the streets in the browser](https://tranlynhathao.github.io/worldgauge/)**
 
@@ -21,7 +21,7 @@ It runs on [Cosmos-Drive-Dreams](https://huggingface.co/datasets/nvidia/Physical
 
 An object that is not in its place but less than its own width beside it counts as drawn. These are 9,408 looks at 180 objects in 140 videos: 20 stretches of road with people in them, from 13 drives, each in seven versions. A detector looked at all of them. A person then judged 200 looks at random without knowing what the detector had said, and the table is corrected by their answers. The ranges hold 95 of 100 results when whole drives are drawn again.
 
-What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The videos are those of the dataset, so nothing here is about newer Cosmos models. The files in `measurements/people` give the table again, and the second row without `--witness`:
+What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The videos are those of the dataset, so nothing here is about newer Cosmos models. Since then a fault in the pairing was corrected: a car hidden behind another one could take its detection. That turns 253 of the 9,408 looks from missed into found and raises the shares by 1 to 5 points, within their ranges; the viewer already uses it. The files in `measurements/people` give the table again as it was measured, and the second row without `--witness`:
 
 ```sh
 cd measurements/people
@@ -50,9 +50,10 @@ uv run worldgauge judge --found found --out findings.jsonl
 
 `witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
 
-The viewer shows a street in 3D: its LiDAR points, painted with the generated video, and in red whoever is missing from it. It needs [jq](https://jqlang.org) to build:
+The viewer shows a street of the generated video in 3D, and in red whoever is missing from it. It takes the finished streets from this repository's release and needs [jq](https://jqlang.org) to build:
 
 ```sh
+gh release download streets --repo tranlynhathao/worldgauge --dir streets
 WORLDGAUGE="uv run worldgauge" web/site.sh
 python3 -m http.server -d build/site
 ```
@@ -66,6 +67,8 @@ python3 -m http.server -d build/site
 **What was drawn.** A detector ([D-FINE](https://github.com/Peterande/D-FINE)) finds the road users in the video. The bottom edge of each is followed along its ray to the ground, which gives its distance from where it should stand in metres, with the doubt that three pixels make.
 
 **Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels. And the labels say nothing of trees and walls, but the LiDAR of the real drive does: its beams tell whether anything stood before the object that day.
+
+**The street in 3D.** [Instant NuRec](https://github.com/NVIDIA/instant-nurec), a network that NVIDIA trained on real drives, guesses from 18 frames of the video where every pixel lies. Worldgauge merges this into about a million Gaussians, lays the road as a flat sheet, and gives each labelled vehicle a closed body in its box, painted by the frame that shows it best. A differentiable rasterizer in Rust then fits them to the video, on four CPU cores without a GPU. The browser draws them with WebGL 2 and adds what the nearest video frame still has in detail, but only where its pixels lie on the same surface. `.github/workflows/streets.yml` has all the steps.
 
 ## Next to other tools
 
@@ -88,10 +91,11 @@ What Worldgauge adds is how far such an answer can be trusted. It gives the erro
 
 | Folder | What is in it |
 |---|---|
-| `crates/core` | The archive reader and the camera, in Rust without `unsafe` |
+| `crates/core` | The archive reader, the camera and the rasterizer, in Rust without `unsafe` |
 | `crates/python` | Their Python bindings |
 | `src/worldgauge` | The dataset, the detector, the judge, the LiDAR and the command line |
 | `web` | The viewer, in WebGL 2 without libraries |
+| `rebuild` | How the network is made to run without a GPU, and how the viewer's car was simplified |
 | `measurements` | Which videos were looked at and what was found in them |
 | `fuzz` | Damaged archives for the reader |
 
@@ -102,4 +106,4 @@ uv run pytest
 
 ## Licence
 
-Apache 2.0. The icons in the drawing are [Lucide](https://lucide.dev)'s (ISC) and the viewer's typeface is Barlow (OFL). The dataset is NVIDIA's, under CC BY 4.0. Built on NVIDIA Cosmos.
+Apache 2.0. The dataset is NVIDIA's, under CC BY 4.0, and the weights of Instant NuRec are under the NVIDIA Open Model License. The viewer's car is simplified from [Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept) by Eric Chadwick, © 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, without its logos. The icons in the drawing are [Lucide](https://lucide.dev)'s (ISC) and the typeface is Barlow (OFL). Built on NVIDIA Cosmos.
