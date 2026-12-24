@@ -68,7 +68,9 @@ python3 -m http.server -d build/site
 
 **Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels. And the labels say nothing of trees and walls, but the LiDAR of the real drive does: its beams tell whether anything stood before the object that day.
 
-**The street in 3D.** [Instant NuRec](https://github.com/NVIDIA/instant-nurec), a network that NVIDIA trained on real drives, guesses from 18 frames of the video where every pixel lies. Worldgauge merges this into about a million Gaussians, lays the road as a flat sheet, and gives each labelled vehicle a closed body in its box, painted by the frame that shows it best. A differentiable rasterizer in Rust then fits them to the video, on four CPU cores without a GPU. The browser draws them with WebGL 2 and adds what the nearest video frame still has in detail, but only where its pixels lie on the same surface. `.github/workflows/streets.yml` has all the steps.
+**The street in 3D.** [Instant NuRec](https://github.com/NVIDIA/instant-nurec), a network that NVIDIA trained on real drives, guesses from 18 frames of the video where every pixel lies. Worldgauge merges this into about a million Gaussians, lays the road as a flat sheet, and gives each labelled vehicle a closed body in its box, painted by the frame that shows it best. A differentiable rasterizer in Rust then fits them to the video, on four CPU cores without a GPU. The browser draws them with WebGL 2 and adds what the nearest video frames still have in detail, but only where their pixels lie on the same surface. On large screens it also adds finer lines that [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) drew into those frames, which are a guess and nothing that the video shows. Every picture is joined with the ones before it, as in temporal anti-aliasing, so that edges are smooth and noise fades. `.github/workflows/streets.yml` has all the steps.
+
+**Who is missing.** They walk, ride and drive through the street in red. Where they are and how fast they go comes from the labels, and only how they move their arms and legs is made up.
 
 ## Next to other tools
 
@@ -95,7 +97,7 @@ What Worldgauge adds is how far such an answer can be trusted. It gives the erro
 | `crates/python` | Their Python bindings |
 | `src/worldgauge` | The dataset, the detector, the judge, the LiDAR and the command line |
 | `web` | The viewer, in WebGL 2 without libraries |
-| `rebuild` | How the network is made to run without a GPU, and how the viewer's car was simplified |
+| `rebuild` | How the two networks run without a GPU, and how the viewer's car was simplified |
 | `measurements` | Which videos were looked at and what was found in them |
 | `fuzz` | Damaged archives for the reader |
 
@@ -106,4 +108,4 @@ uv run pytest
 
 ## Licence
 
-Apache 2.0. The dataset is NVIDIA's, under CC BY 4.0, and the weights of Instant NuRec are under the NVIDIA Open Model License. The viewer's car is simplified from [Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept) by Eric Chadwick, © 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, without its logos. The icons in the drawing are [Lucide](https://lucide.dev)'s (ISC) and the typeface is Barlow (OFL). Built on NVIDIA Cosmos.
+Apache 2.0. The dataset is NVIDIA's, under CC BY 4.0, the weights of Instant NuRec are under the NVIDIA Open Model License, and Real-ESRGAN is under the BSD 3-Clause licence. The viewer's car is simplified from [Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept) by Eric Chadwick, © 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, without its logos. The icons in the drawing are [Lucide](https://lucide.dev)'s (ISC) and the typeface is Barlow (OFL). Built on NVIDIA Cosmos.
