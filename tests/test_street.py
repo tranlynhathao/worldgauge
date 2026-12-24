@@ -112,7 +112,7 @@ def test_a_car_moves_on_its_own(built):
     mine = world.cloud[world.cloud.thing == world.things.index(("car", -1))]
     assert len(mine) > 200
     size = np.array([4.5, 1.9, 1.6])
-    assert (np.abs(mine.place) < size / 2 + 0.31).all()
+    assert (np.abs(mine.place) < 0.62 * size + 0.31).all()  # the video may have it 12 % longer at either end
     # The camera only sees its back and its right side. The rest is there too.
     for axis, side in ((0, 1), (0, -1), (1, 1), (1, -1), (2, 1)):
         assert (mine.place[:, axis] * side > 0.4 * size[axis]).sum() > 20

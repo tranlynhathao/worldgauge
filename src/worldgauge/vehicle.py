@@ -152,31 +152,44 @@ def overlap(shape: Shape, pose: np.ndarray, view: View, i: int) -> float:
     cover[y[ahead] - top, x[ahead] - left] = True
     apart = shape.step * _per_radian(view.camera) / np.linalg.norm(pose[:3, 3])
     cover = ndimage.binary_closing(np.pad(cover, 9), iterations=int(np.clip(apart, 1, 9)))[9:-9, 9:-9]
-    others = (view.owner[part] >= 0) & ~mine[part]
-    return float((cover & mine[part]).sum() / max(((cover | mine[part]) & ~others).sum(), 1))
+    # Nothing is known of what is behind other vehicles or the car's own bonnet.
+    known = (mine[part] | (view.owner[part] < 0)) & (view.trust[part] >= 0.01)
+    return float((cover & mine[part] & known).sum() / max(((cover | mine[part]) & known).sum(), 1))
+
+
+def _tells(shape: Shape, pose: np.ndarray, view: View, i: int) -> float:
+    """How much a view says about a shape: most if it is large there, and all of it in the picture."""
+    x, y, ahead = view.at(shape.place @ pose[:3, :3].T + pose[:3, 3])
+    return float(np.sqrt((view.owner == i).sum()) * (ahead & (view.trust[y, x] >= 0.01)).mean() ** 3)
 
 
 def fitted(size: Sequence[float], looks: Sequence[tuple[np.ndarray, View, int]]) -> Shape:
-    """The shape that covers the pixels of a vehicle best. The video may draw it lower than its box, and shorter at
-    either end. Each look is a pose from its box to the camera, a view, and its number there."""
+    """The shape that covers the pixels of a vehicle best. The video may draw it smaller than its box, or beside
+    it, so each side but the lower one may move. Each look is a pose from its box to the camera, a view, and its
+    number there."""
+    plain = shape(likely(size)[0], size)
+    weights = [_tells(plain, *look) + 1e-6 for look in looks]
 
     def made(name: str, *less: float) -> Shape:
-        low, rear, front = less
-        body = shape(name, np.multiply(size, (1 - rear - front, 1, 1 - low)))
-        return replace(body, place=body.place + np.float32([(rear - front) * size[0] / 2, 0, -low * size[2] / 2]))
+        low, rear, front, left, right = less
+        body = shape(name, np.multiply(size, (1 - rear - front, 1 - left - right, 1 - low)))
+        moved = np.multiply(size, (rear - front, right - left, -low)) / 2
+        return replace(body, place=body.place + moved.astype(np.float32))
 
     def mark(name: str, *less: float) -> float:
         body = made(name, *less)
-        return np.mean([overlap(body, *look) for look in looks]) - 0.1 * sum(less) - 0.03 * names.index(name)
+        well = np.average([overlap(body, *look) for look in looks], weights=weights)
+        return well - 0.1 * np.abs(less).sum() - 0.03 * names.index(name)
 
     names = list(dict.fromkeys([*likely(size), *likely(np.multiply(size, (1, 1, 0.8)))]))
-    marks = {(name, low, 0.0, 0.0): mark(name, low, 0.0, 0.0) for name in names for low in (0.0, 0.16, 0.32)}
+    starts = [(name, low, 0.0, 0.0, 0.0, 0.0) for name in names for low in (0.0, 0.16, 0.32)]
+    marks = {start: mark(*start) for start in starts}
     best = max(marks, key=marks.get)
     for by in (0.08, -0.04, 0.04):
-        for axis in (1, 2, 3):
+        for axis in (1, 2, 3, 4, 5) * 2:  # how wide it is may show only once its height is right, and the reverse
             while True:
                 tried = (*best[:axis], round(best[axis] + by, 2), *best[axis + 1 :])
-                if not 0 <= tried[axis] <= 0.4 or tried in marks:
+                if not (0 if axis == 1 else -0.12) <= tried[axis] <= 0.4 or tried in marks:
                     break
                 marks[tried] = mark(*tried)
                 if marks[tried] < marks[best] + 0.003:

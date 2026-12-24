@@ -84,6 +84,34 @@ def test_a_shape_is_as_low_and_as_long_as_the_video_draws_it(seen):
     assert abs(np.ptp(found.place[:, 2]) - np.ptp(shape.place[:, 2])) < 0.25
 
 
+def test_a_shape_is_as_wide_and_where_the_video_draws_it(seen):
+    shape, pose, view = seen
+    label, beside = np.array(SIZES["estate"]) * (1, 1.25, 1), pose.copy()  # its box is wider, to the left only
+    beside[:3, 3] += pose[:3, 1] * SIZES["estate"][1] * 0.125
+    cut = view.owner.copy()
+    cut[:, : int(np.nonzero(cut == 4)[1].mean())] = -2  # in one more view something covers half of it
+    trust = np.where(np.arange(WIDTH) < WIDTH / 3, 1e-3, view.trust)
+    looks = [(beside, view, 4), (beside, vehicle.View(view.camera, view.picture, cut, trust), 4)]
+    found, plain = vehicle.fitted(label, looks), vehicle.shape(vehicle.likely(label)[0], label)
+    assert vehicle.overlap(found, *looks[0]) > max(0.85, vehicle.overlap(plain, *looks[0]) + 0.05)
+    left, right = found.place[:, 1].max(), found.place[:, 1].min()
+    assert left == pytest.approx(label[1] / 2 - 0.25 * SIZES["estate"][1], abs=0.12)
+    assert right == pytest.approx(-label[1] / 2, abs=0.12)
+    assert abs(np.ptp(found.place[:, 1]) - np.ptp(shape.place[:, 1])) < 0.2
+
+
+def test_what_hides_a_vehicle_does_not_make_it_smaller(seen):
+    shape, pose, view = seen
+    owner, middle = view.owner.copy(), int(np.nonzero(view.owner == 4)[1].mean())
+    owner[:, middle:] = np.where(owner[:, middle:] == 4, 7, owner[:, middle:])  # another one before its right half
+    half = vehicle.View(view.camera, view.picture, owner, view.trust)
+    assert vehicle.overlap(shape, pose, half, 4) > 0.9
+    assert (
+        np.abs(np.ptp(vehicle.fitted(SIZES["estate"], [(pose, half, 4)]).place, 0) - np.ptp(shape.place, 0)).max()
+        < 0.2
+    )
+
+
 def test_the_paint_comes_from_frames_in_which_it_is_where_its_label_is(seen):
     shape, pose, view = seen
     paint, elsewhere = vehicle.Paint(shape), pose.copy()

@@ -661,7 +661,7 @@ def _vehicles(street: Street, owners: Sequence[np.ndarray], frames: Mapping[int,
         counts = np.bincount(owners[j][owners[j] >= 0], minlength=1 + max((i for i, *_ in poses), default=0))
         for i, o, pose in poses:
             if counts[i] > 60:
-                best.setdefault(o.id, []).append((int(counts[i]), int(frame), j, i, pose))
+                best.setdefault(o.id, []).append((int(frame), j, i, pose))
     aside = np.minimum(np.arange(WIDTH), np.arange(WIDTH)[::-1])
     trust = np.tile((aside / 60).clip(0.05, 1), (HEIGHT, 1))
     trust[street.bonnet] = 1e-3
@@ -676,11 +676,8 @@ def _vehicles(street: Street, owners: Sequence[np.ndarray], frames: Mapping[int,
     sizes = {o.id: o.size for poses in views.values() for _, o, _ in poses}
     for name, size in sizes.items():
         if name in best:
-            looks = [(pose, vehicle.View(camera, frames[f], owners[j], trust), i)
-                     for _, f, j, i, pose in sorted(best[name], key=lambda look: -look[0])]  # fmt: skip
-            plain = vehicle.shape(vehicle.likely(size)[0], size)
-            looks.sort(key=lambda look: -vehicle.overlap(plain, *look) * np.sqrt((look[1].owner == look[2]).sum()))
-            paints[name] = vehicle.Paint(vehicle.fitted(size, looks[:3]))
+            looks = [(pose, view(j, f), i) for f, j, i, pose in best[name]]
+            paints[name] = vehicle.Paint(vehicle.fitted(size, looks))
     for j, frame in enumerate(KEYS):
         for i, o, pose in views[int(frame)]:
             if o.id in paints:
