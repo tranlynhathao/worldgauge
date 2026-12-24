@@ -98,7 +98,7 @@ async function start() {
     return element;
   })();
   /** The look taken closest to this frame, if it is close enough to say anything about it. */
-  const nearest = (looks, frame) => { const far = looks.map(([at]) => Math.abs(at - frame)), least = Math.min(...far); return least <= 5 ? far.indexOf(least) : -1; };
+  const nearest = (looks, frame) => { const far = looks.map(([at]) => Math.abs(at - frame)), least = Math.min(...far); return least <= 2 ? far.indexOf(least) : -1; };
   /** How far what was found lies from where it should be, between the frames that were looked at. */
   function offset(a, frame) {
     const known = a.looks.map(([at], i) => [at, a.boxes[i]]).filter(([, box]) => box), before = known.findLast(([at]) => at <= frame) ?? known[0], after = known.find(([at]) => at >= frame) ?? known.at(-1);
@@ -308,7 +308,7 @@ async function start() {
     return Math.abs(right) < .3 ? '' : `, about ${Math.abs(right).toFixed(1)} m to the ${right > 0 ? 'right' : 'left'} of where ${alive(o) ? 'they' : 'it'} should be`;
   }
   function say() {
-    const o = state.chosen; $('more').hidden = !!o;
+    const o = state.chosen; $('more').hidden = !!o; compare(o ?? telling());
     if (o) {
       const kind = 'A ' + KINDS[o.kind].toLowerCase(), a = o.asked[state.weather], [seen, none] = [true, false].map(which => a?.looks.filter(([, there]) => there === which).length), of = `of the ${a?.looks.length} frames looked at`, them = alive(o) ? 'them' : 'it';
       const [hit, tries] = a?.pasted ?? [], blind = tries && 4*hit < 3*tries;
@@ -326,6 +326,28 @@ async function start() {
         close && `The closest of them should be ${close.toFixed(0)} m from the way of the car.`].filter(Boolean).join(' ');
       $('more').textContent = [high > low && `The seven videos differ only in the weather, but ${low || 'nobody'} ${are(low || 1)} missing ${those(low)}, and ${high} ${those(high)}.`, unsure && `For ${unsure} more it cannot be told.`, `In all ${tally.videos} videos that were checked, rain, snow and night leave out ${percent(tally.all.hard)} of the people, the morning and the sun ${percent(tally.all.easy)}.`].filter(Boolean).join(' ');
     }
+  }
+  /** Who shows best what the weather does: somebody large who was found in some of the videos and is missing in others, if possible in this one. */
+  function telling() {
+    const placed = ({ looks, boxes }, frame) => { const k = looks.findIndex(([at]) => at === frame); return k >= 0 && looks[k][1] ? Math.max(0, 1 - Math.abs(boxes[k][0] + boxes[k][2])/1.2) : 0; };
+    const worth = ({ asked, moment }) => {
+      const all = Object.values(asked), there = all.reduce((sum, a) => sum + ({ found: placed(a, moment.frame), either: .5 }[level(a)] ?? 0), 0);
+      return Math.sqrt(moment.high)*there*all.filter(a => level(a) === 'gone').length*({ gone: 1.5, found: 1 }[asked[state.weather] && level(asked[state.weather])] ?? .8);
+    };
+    const [best] = asked.filter(o => alive(o) && o.moment).map(o => [worth(o), o]).sort(([a], [b]) => b - a); return best?.[0] > 0 ? best[1] : null;
+  }
+  // One road user at the same moment in all the videos, side by side: where they were found, or where they should be.
+  const seven = stage.weathers.map(w => { const tile = option(NAMES[w], () => { play(false); state.at = tile.of.moment.frame; choose(tile.of, w); }, { weather: w }), shown = document.createElement('span'); shown.append(document.createElement('i')); tile.prepend(shown); $('seven').append(tile); return tile; });
+  function compare(o) {
+    const at = o?.moment; $('moment').hidden = !at; if (!at) return;
+    const [left, top, right, bottom] = at.box, tall = bottom - top, picture = `url("${folder}${o.row - 1}.webp")`;
+    seven.forEach((tile, i) => {
+      const w = stage.weathers[i], a = o.asked[w], how = a ? level(a) : 'unclear', k = a ? a.looks.findIndex(([frame]) => frame === at.frame) : -1, there = a?.looks[k]?.[1], off = there ? a.boxes[k] : [0, 0, 0, 0], shown = tile.firstChild;
+      const [l, t, r, b] = [left + off[0]*tall/at.wide, top + off[1]*tall, right + off[2]*tall/at.wide, bottom + off[3]*tall].map(v => 100*clamp(v, .01, .99)), ink = how === 'either' ? [INKS.found, INKS.gone, INKS.gone, INKS.found].join(' ') : INKS[how];
+      tile.of = o; tile.setAttribute('aria-label', `${NAMES[w]}: ${LEVELS[how]}`); shown.style.aspectRatio = at.wide; shown.style.background = `${picture} ${100*i/(seven.length - 1)}% 0/${100*seven.length}% 100%`;
+      shown.firstChild.style.cssText = `left: ${l}%; top: ${t}%; width: ${r - l}%; height: ${b - t}%; border: 2px ${{ found: true, gone: false }[how] === there ? 'solid' : 'dashed'}; border-color: ${ink}`;
+    });
+    $('moment').firstElementChild.textContent = `The same ${KINDS[o.kind].toLowerCase()} at the same moment in all seven videos`;
   }
   // The place of somebody who is missing, and the same with somebody pasted into it.
   function proof(picture, seen) {

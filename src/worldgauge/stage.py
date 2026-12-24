@@ -14,12 +14,14 @@ from pathlib import Path
 
 import numpy as np
 
-from worldgauge import chart, cosmos, lidar
+from worldgauge import chart, cosmos, detect, lidar
+from worldgauge.check import PEOPLE
 from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Lens, Scene
 
 RATE = 24  # frames a second
 _ANGLES = 512  # steps in the table from angles to pixels
 _POINT = np.dtype([("place", "<u2", 3), ("object", "u1"), ("bright", "u1")])
+_HIGH = 240  # pixels, of each picture in the row that shows a road user in every weather
 
 
 def _sweeps(scene: Scene, every: int) -> list[lidar.Sweep]:
@@ -93,7 +95,7 @@ def film(pictures: Iterable, out: Path) -> None:
     with av.open(str(out), "w", options={"movflags": "+faststart"}) as new:
         options = {"crf": "25", "preset": "medium", "bf": "0"}
         stream = new.add_stream("libx264", rate=RATE, width=WIDTH, height=HEIGHT, options=options)
-        stream.pix_fmt, stream.gop_size = "yuv420p", RATE // 2
+        stream.codec_context.pix_fmt, stream.codec_context.gop_size = "yuv420p", RATE // 2
         for i, picture in enumerate(pictures):
             if isinstance(picture, np.ndarray):
                 picture = av.VideoFrame.from_ndarray(picture, "rgb24")
@@ -109,6 +111,65 @@ def _smaller(video: Path, out: Path) -> None:
 
     with av.open(str(video)) as old:
         film(old.decode(video=0), out)
+
+
+def moment(scene: Scene, key: str, said: Iterable[Mapping]) -> tuple[int, np.ndarray, np.ndarray]:
+    """The frame that shows best what became of a road user in every weather: most of the verdicts hold in it, and
+    they are large. Then where the camera should see them, and which part of the pictures to show, with room for
+    whoever was found for them. Both are left, top, right and bottom."""
+    looks = [
+        (row["state"], {at: (there, box) for (at, there), box in zip(row["looks"], row["boxes"], strict=True)})
+        for row in said
+    ]
+    outlines = {frame: scene.look(frame)[key].outline for frame in sorted({f for _, some in looks for f in some})}
+    tallest = max(box[3] - box[1] for box in outlines.values())
+    means = {"drawn": True, "missing": False}
+
+    def shows(frame: int) -> float:
+        left, top, right, bottom = outlines[frame]
+        holds = sum(some[frame][0] is means[state] for state, some in looks if state in means and frame in some)
+        whole = left >= 0 and top >= 0 and right <= WIDTH and bottom <= HEIGHT
+        return holds + (bottom - top) / tallest + whole / 2
+
+    frame = max(outlines, key=shows)
+    outline = outlines[frame]
+    found = [np.array(some[frame][1]) for _, some in looks if frame in some and some[frame][1]]
+    every = np.array([outline, *(outline + (outline[3] - outline[1]) * box for box in found)])
+    low, high = every[:, :2].min(0), every[:, 2:].max(0)
+    shape = 0.5 if scene.kinds[key] in PEOPLE else 1.0  # how wide for its height
+    tall = min(max(1.25 * (high[1] - low[1]), 1.2 * (high[0] - low[0]) / shape), HEIGHT)
+    size = np.array([shape * tall, tall])
+    corner = ((low + high - size) / 2).clip(0, np.array([WIDTH, HEIGHT]) - size)
+    return frame, outline, np.r_[corner, corner + size]
+
+
+def _moments(
+    scene: Scene, videos: Sequence[Path], asked: Mapping[str, Mapping[str, Mapping]], ids: list[str], out: Path
+) -> dict[str, dict]:
+    """A row of pictures for every road user who was asked about: one moment in all the videos, side by side."""
+    from PIL import Image
+
+    best = {key: moment(scene, key, said.values()) for key, said in asked.items() if key in ids}
+    wide = {key: round(_HIGH * (part[2] - part[0]) / (part[3] - part[1])) for key, (_, _, part) in best.items()}
+    rows = {key: Image.new("RGB", (len(videos) * wide[key], _HIGH)) for key in best}
+    for i, video in enumerate(videos):
+        for at, picture in detect.frames(video, {frame for frame, _, _ in best.values()}):
+            for key, (frame, _, part) in best.items():
+                if frame == at:
+                    size = wide[key], _HIGH
+                    tile = Image.fromarray(picture).resize(size, Image.Resampling.LANCZOS, box=tuple(part))
+                    rows[key].paste(tile, (i * wide[key], 0))
+    for key, row in rows.items():
+        row.save(out / f"{ids.index(key)}.webp", quality=80, method=6)
+    return {
+        key: {
+            "frame": frame,
+            "wide": round(wide[key] / _HIGH, 4),
+            "high": round(float(outline[3] - outline[1])),
+            "box": ((outline - np.tile(part[:2], 2)) / np.tile(part[2:] - part[:2], 2)).round(4).tolist(),
+        }
+        for key, (frame, outline, part) in best.items()
+    }
 
 
 def write(
@@ -143,6 +204,7 @@ def write(
         measured = pool.submit(_sweeps, scene, every)
         list(pool.map(lambda v: _smaller(videos[v], out / f"{v.weather}.mp4"), videos))
         sweeps = measured.result()
+    moments = _moments(scene, [videos[v] for v in sorted(videos, key=lambda v: v.weather)], asked, ids, out)
     cloud, points, free = _cloud(scene, ids, sweeps)
     cloud.tofile(out / "points.bin")
     plan = chart.write(scene, store, [chart.still(sweep, scene) for sweep in sweeps], out)
@@ -154,7 +216,7 @@ def write(
             "near": round(near[key], 1),
         }
         | ({"free": round(float(np.median(free[key])), 2)} if key in free else {})
-        | ({"asked": asked[key]} if key in asked else {})
+        | ({"asked": asked[key], "moment": moments[key]} if key in asked else {})
         for key in ids
     ]
     stage = {"clip": scene.clip, "chunk": scene.chunk, "frames": FRAMES, "rate": RATE, "size": [WIDTH, HEIGHT]}
