@@ -13,6 +13,8 @@ concurrency: { group: streets, cancel-in-progress: true }
 env:
   CODE: 20a36788e437148951678f644e2fbc5ef70f35ae
   WEIGHTS: https://huggingface.co/nvidia/instant-nurec/resolve/73536a971c00ff9d505c93815c90ef31414c21da/pth/instant_nurec_pa_front_1.1.0.pth
+  FINER: https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
+  FINER_SHA256: 49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb
 
 jobs:
   list:
@@ -49,6 +51,9 @@ jobs:
           curl -sSfL --retry 5 -o weights.pth "$WEIGHTS"
           uv run rebuild/network.py --code instant-nurec --weights weights.pth --inputs given.npz --out network.npz
       - run: uv run --no-sync worldgauge rebuild $VIDEO --network network.npz --steps "$STEPS" --out "streets/$NAME.street" --look "look/$NAME.jpg"
+      - run: |
+          curl -sSfL --retry 5 -o finer.pth "$FINER" && echo "$FINER_SHA256  finer.pth" | sha256sum -c
+          uv run rebuild/sharpen.py --weights finer.pth --inputs given.npz --out "streets/$NAME.fine"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with: { name: "street-${{ matrix.street.name }}-${{ matrix.weather }}", path: streets, retention-days: 7 }

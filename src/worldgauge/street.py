@@ -302,7 +302,8 @@ def merge(cloud: Cloud, away: np.ndarray, grain: float, finest: float, coarsest:
 
 
 def prepare(scene: Scene, frames: Mapping[int, np.ndarray]) -> dict[str, np.ndarray]:
-    """What the network needs of a video: 18 pictures, the ray through every pixel, and where the camera was."""
+    """What the networks need of a video: 18 pictures, the ray through every pixel, where the camera was, and the
+    pictures in full."""
     from PIL import Image
 
     scale = max(WIDE / WIDTH, HIGH / HEIGHT)
@@ -317,6 +318,7 @@ def prepare(scene: Scene, frames: Mapping[int, np.ndarray]) -> dict[str, np.ndar
         "rays": scene.camera.rays(_pixels()).reshape(HIGH, WIDE, 3).astype(np.float32),
         "fov": np.array([2 * half, 2 * np.arctan(HIGH / WIDE * np.tan(half))]),
         "poses": np.stack([scene.camera_pose(int(f)) for f in KEYS]),
+        "film": np.stack([frames[f] for f in KEYS]),
     }
 
 
