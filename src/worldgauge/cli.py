@@ -186,6 +186,23 @@ def _overlap(args: argparse.Namespace) -> None:
                 print(f"{video} {i}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
 
+def _segment(args: argparse.Namespace) -> None:
+    """The class of every pixel, one picture for each frame that `detect` looks at too."""
+    from PIL import Image
+
+    part, parts = args.part
+    store, segment = cosmos.Store(args.data), overlap.Segmenter()
+    wanted = archive.load_index(args.sample)[part - 1 :: parts]
+    videos = _videos(args, store) if args.clip else store.videos(wanted)
+    for video, path in videos.items():
+        folder = args.out / str(video)
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, frame in detect.frames(path, range(args.every // 2, FRAMES, args.every)):
+            started = time.monotonic()
+            Image.fromarray(segment(frame).astype(np.uint8)).save(folder / f"{i:03}.png", optimize=True)
+            print(f"{video} {i}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+
+
 def _compare(args: argparse.Namespace) -> None:
     every, cases = check.looks(_rows(args.judged)), check.kept(_rows(args.cases))
     answers = {row["id"]: row["answer"] for row in _rows(args.answers)}
@@ -431,6 +448,17 @@ def main() -> None:
     fit.add_argument("--part", type=_part, default=(1, 1), help="such as 2/10")
     fit.add_argument("--out", type=Path, required=True)
     fit.set_defaults(run=_overlap)
+
+    parts = commands.add_parser("segment", help="write what every pixel shows: needs torch, transformers, scipy")
+    parts.add_argument("--sample", type=Path, required=True)
+    parts.add_argument("--clip", help="only this stretch of road; the start of its name is enough")
+    parts.add_argument("--chunk", type=int, choices=(0, 1))
+    parts.add_argument("--weather", choices=cosmos.WEATHERS)
+    parts.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    parts.add_argument("--every", type=int, default=10, help="look at every n-th frame")
+    parts.add_argument("--part", type=_part, default=(1, 1), help="only this share of the videos, like 1/4")
+    parts.add_argument("--out", type=Path, required=True, help="a folder")
+    parts.set_defaults(run=_segment)
 
     against = commands.add_parser("compare", help="which of the two ways is right more often, by the judged looks")
     against.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
