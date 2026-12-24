@@ -9,7 +9,8 @@ cp -R web/*.html web/*.css web/*.js web/car.gz web/icon.svg web/fonts "$site/"
 jq '[.[] | {name, title, first}]' web/streets.json > "$site/stages/list.json"
 jq -r '.[] | [.name, .set, .clip, .chunk] | @tsv' web/streets.json | while read -r name set clip chunk; do
   [ -f "$site/stages/$name/stage.json" ] || ${WORLDGAUGE:-worldgauge} stage --sample "measurements/$set/sample.csv.gz" \
-    --found "measurements/$set/found.jsonl.gz" --clip "$clip" --chunk "$chunk" --data "${DATA:-data}" --out "$site/stages/$name" < /dev/null
+    --found "measurements/$set/found.jsonl.gz" --confirmed "measurements/$set/confirmed.jsonl.gz" \
+    --clip "$clip" --chunk "$chunk" --data "${DATA:-data}" --out "$site/stages/$name" < /dev/null
   for file in "${STREETS:-streets}/$name"-*; do cp "$file" "$site/stages/$name/${file##*/"$name"-}"; done
 done
 du -sh "$site"

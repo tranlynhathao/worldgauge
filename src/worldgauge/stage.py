@@ -135,7 +135,8 @@ def write(
     asked: dict[str, dict] = {}
     for row in findings:
         if "object" in row and (row["clip"], row["chunk"]) == (scene.clip, scene.chunk):
-            asked.setdefault(row["object"], {})[row["weather"]] = {k: row[k] for k in ("drawn", "looks", "shift")}
+            kept = {k: row[k] for k in ("state", "looks", "boxes", "shift", "rival") if row[k] is not None}
+            asked.setdefault(row["object"], {})[row["weather"]] = kept
     weathers = sorted(video.weather for video in videos)
     with ThreadPoolExecutor(3) as pool:  # the points come over the network while the videos are made
         clouds = pool.submit(_cloud, scene, ids, every)

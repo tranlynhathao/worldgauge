@@ -21,7 +21,7 @@ It runs on [Cosmos-Drive-Dreams](https://huggingface.co/datasets/nvidia/Physical
 
 An object that is not in its place but less than its own width beside it counts as drawn. These are 9,408 looks at 180 objects in 140 videos: 20 stretches of road with people in them, from 13 drives, each in seven versions. A detector looked at all of them. A person then judged 200 looks at random without knowing what the detector had said, and the table is corrected by their answers. The ranges hold 95 of 100 results when whole drives are drawn again.
 
-What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The videos are those of the dataset, so nothing here is about newer Cosmos models. Since then a fault in the pairing was corrected: a car hidden behind another one could take its detection. That turns 253 of the 9,408 looks from missed into found and raises the shares by 1 to 5 points, within their ranges; the viewer already uses it. The files in `measurements/people` give the table again as it was measured, and the second row without `--witness`:
+What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The videos are those of the dataset, so nothing here is about newer Cosmos models. The judge has become more careful since, as told [below](#how-it-works), and the viewer shows what the new one says. The files in `measurements/people` give the table again as it was measured, and the second row without `--witness`:
 
 ```sh
 cd measurements/people
@@ -48,6 +48,15 @@ uv run worldgauge judge --found found --out findings.jsonl
 
 `sample` draws stretches of road, `detect` finds the road users in their videos (about two minutes a video on two CPU cores), and `judge` compares them with the scene. Only the videos in the sample are downloaded.
 
+A second model can be asked as well, so that nobody is called missing on the word of one alone. It takes about half a minute a frame:
+
+```sh
+uv pip install torch transformers scipy
+uv run --no-sync worldgauge segment --sample sample.csv.gz --out segments
+uv run worldgauge confirm --found found --segments segments --out confirmed.jsonl.gz
+uv run worldgauge judge --found found --confirmed confirmed.jsonl.gz --out findings.jsonl
+```
+
 `witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
 
 The viewer shows a street of the generated video in 3D, and in red whoever is missing from it. It takes the finished streets from this repository's release and needs [jq](https://jqlang.org) to build:
@@ -64,7 +73,7 @@ python3 -m http.server -d build/site
 
 **What the camera should see.** Rays go through the car's wide-angle lens at every labelled box. This tells which objects are in the picture, how large they are, and which of them another object hides. Only those that can be seen well are asked about.
 
-**What was drawn.** A detector ([D-FINE](https://github.com/Peterande/D-FINE)) finds the road users in the video. The bottom edge of each is followed along its ray to the ground, which gives its distance from where it should stand in metres, with the doubt that three pixels make.
+**What was drawn.** Two models of different kinds look at the video: a detector, [D-FINE](https://github.com/Peterande/D-FINE), which finds the road users, and [OneFormer](https://huggingface.co/shi-labs/oneformer_cityscapes_swin_large), which says what every pixel shows. All objects of a video are then paired with all that was found in it at once. One figure stands for one person only, the one in plain view comes before the one behind, and nobody turns into their neighbour halfway through. Somebody is missing when both models see nobody in their place in at least three quarters of the frames. Where the models disagree, or a neighbour could be meant, the answer is that it cannot be told. The bottom edge of whoever was found is followed along its ray to the ground, which gives their distance from where they should stand in metres, with the doubt that three pixels make.
 
 **Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels. And the labels say nothing of trees and walls, but the LiDAR of the real drive does: its beams tell whether anything stood before the object that day.
 
