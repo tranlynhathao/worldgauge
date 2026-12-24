@@ -14,7 +14,9 @@ from pathlib import Path
 import numpy as np
 
 from worldgauge import archive, check, cosmos, detect, judge, lidar, overlap, road, stage, street
-from worldgauge.scene import FRAMES
+from worldgauge.scene import FRAMES, HEIGHT, WIDTH
+
+_CLOSER = judge.Rules(share=0.3, height=16, margin=0)  # who is worth a closer look
 
 
 def _rows(path: Path) -> Iterator[dict]:
@@ -64,16 +66,31 @@ def _sample(args: argparse.Namespace) -> None:
     archive.save_index((e for s in kept for e in sorted(sets[s], key=lambda e: e.name)), args.out)
 
 
-def _detect(args: argparse.Namespace) -> None:
+def _part(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video, Path]:
+    """The videos of one stretch of road, or a share of the whole sample."""
     part, parts = args.part
-    entries = archive.load_index(args.sample)[part - 1 :: parts]
+    return _videos(args, store) if args.clip else store.videos(archive.load_index(args.sample)[part - 1 :: parts])
+
+
+def _detect(args: argparse.Namespace) -> None:
+    """Looks at whole frames, and closer at every place where the scene has somebody small."""
     store, detector = cosmos.Store(args.data), detect.Detector(args.model)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w") as out:
-        for video, path in store.videos(entries).items():
-            started = time.monotonic()
-            for i, frame in detect.frames(path, range(args.every // 2, 121, args.every)):
-                found = [[d.kind, round(d.score, 3), [round(float(v), 1) for v in d.box]] for d in detector(frame)]
+        for video, path in _part(args, store).items():
+            started, scene = time.monotonic(), store.scene(video.clip, video.chunk)
+            for i, frame in detect.frames(path, range(args.every // 2, FRAMES, args.every)):
+                kinds = {o.id: o.kind for o in scene.objects(i)}
+                small = [
+                    sight.outline
+                    for key, sight in scene.look(i).items()
+                    if kinds[key] in judge.MATCHES and judge.in_question(sight, _CLOSER)
+                ]
+                squares = detect.closer(small, WIDTH, HEIGHT) if args.closer else ()
+                found = [
+                    [d.kind, round(d.score, 3), [round(float(v), 1) for v in d.box]]
+                    for d in detector(frame, squares=squares)
+                ]
                 out.write(json.dumps({"video": str(video), "frame": i, "found": found}) + "\n")
             print(f"{video}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
@@ -212,11 +229,8 @@ def _segment(args: argparse.Namespace) -> None:
     """The class of every pixel, one picture for each frame that `detect` looks at too."""
     from PIL import Image
 
-    part, parts = args.part
     store, segment = cosmos.Store(args.data), overlap.Segmenter()
-    wanted = archive.load_index(args.sample)[part - 1 :: parts]
-    videos = _videos(args, store) if args.clip else store.videos(wanted)
-    for video, path in videos.items():
+    for video, path in _part(args, store).items():
         folder = args.out / str(video)
         folder.mkdir(parents=True, exist_ok=True)
         for i, frame in detect.frames(path, range(args.every // 2, FRAMES, args.every)):
@@ -456,8 +470,7 @@ def main() -> None:
     find.add_argument("--sample", type=Path, required=True)
     find.add_argument("--model", type=Path, required=True, help="D-FINE as an ONNX file")
     find.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
-    find.add_argument("--every", type=int, default=10, help="look at every n-th frame")
-    find.add_argument("--part", type=_part, default=(1, 1), help="only this share of the videos, like 1/4")
+    find.add_argument("--closer", action="store_true", help="look closer where the scene has somebody small")
     find.add_argument("--out", type=Path, required=True)
     find.set_defaults(run=_detect)
 
@@ -505,14 +518,15 @@ def main() -> None:
 
     parts = commands.add_parser("segment", help="write what every pixel shows: needs torch, transformers, scipy")
     parts.add_argument("--sample", type=Path, required=True)
-    parts.add_argument("--clip", help="only this stretch of road; the start of its name is enough")
-    parts.add_argument("--chunk", type=int, choices=(0, 1))
-    parts.add_argument("--weather", choices=cosmos.WEATHERS)
     parts.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
-    parts.add_argument("--every", type=int, default=10, help="look at every n-th frame")
-    parts.add_argument("--part", type=_part, default=(1, 1), help="only this share of the videos, like 1/4")
     parts.add_argument("--out", type=Path, required=True, help="a folder")
     parts.set_defaults(run=_segment)
+    for command in (find, parts):
+        command.add_argument("--clip", help="only this stretch of road; the start of its name is enough")
+        command.add_argument("--chunk", type=int, choices=(0, 1))
+        command.add_argument("--weather", choices=cosmos.WEATHERS)
+        command.add_argument("--part", type=_part, default=(1, 1), help="only this share of the videos, like 1/4")
+        command.add_argument("--every", type=int, default=10, help="look at every n-th frame")
 
     both = commands.add_parser("confirm", help="hold what was found, and where nothing was, against `segment`")
     both.add_argument("--found", type=Path, required=True, help="the output of `detect`")
