@@ -1,5 +1,5 @@
 import { Scene, load } from './street.js';
-import { Lens, corners, edges, figure } from './shapes.js';
+import { Lens, corners, edges, walker, rider } from './shapes.js';
 
 const $ = id => document.getElementById(id);
 const NAMES = { Foggy: 'Fog', Golden_hour: 'Golden', Morning: 'Morning', Night: 'Night', Rainy: 'Rain', Snowy: 'Snow', Sunny: 'Sun' };
@@ -12,6 +12,9 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, small = mat
 // How each camera hangs: metres behind what it looks at, how far that is ahead of the car, and the angle down. The one that
 // follows stays low, close to where the video was filmed from.
 const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, drive: { away: 0, ahead: 0, pitch: 0, low: 0 }, above: { away: 34, ahead: 11, pitch: 1.2, low: -1 } };
+
+// What the viewer adds to a weather: a glow around its lamps, the beams of the car, and what falls.
+const AIR = { Night: { glow: .9, beam: 1 }, Foggy: { glow: .25, beam: .3 }, Rainy: { glow: .35, beam: .4, rain: true }, Snowy: { glow: .3, beam: .3, snow: true } };
 
 async function get(url, kind) { const reply = await fetch(url); if (!reply.ok) throw new Error(`${url}: ${reply.status}`); return reply[kind](); }
 
@@ -45,7 +48,7 @@ async function start() {
   }));
   const places = new Float32Array((stage.objects.length + 1)*12); places.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
   const gone = o => level(o.asked[state.weather]) === 'gone';
-  let wave = null, sharp = small ? 1.25 : Math.min(devicePixelRatio, 1.5), dirty = true, camera = null;
+  let wave = null, sharp = 1, dirty = true, camera = null;
 
   // The points that the real car's LiDAR measured on every road user, in the frame of its box.
   const dots = new Map();
@@ -110,7 +113,7 @@ async function start() {
     const dir = [flat*Math.cos(yaw), flat*Math.sin(yaw), -Math.sin(pitch)], side = [Math.sin(yaw), -Math.cos(yaw), 0];
     const up = [side[1]*dir[2] - side[2]*dir[1], side[2]*dir[0] - side[0]*dir[2], side[0]*dir[1] - side[1]*dir[0]];
     const { width, height } = scene.canvas;
-    return { side, up, ahead: dir, eye: view.aim.map((v, i) => v - dir[i]*view.away), near: view.away*.55, focal: Math.max(height/2/Math.tan(.5), width/2/Math.tan(.78)) };
+    return { side, up, ahead: dir, eye: view.aim.map((v, i) => v - dir[i]*view.away), near: view.away*(chosen ? .8 : .55), focal: Math.max(height/2/Math.tan(.5), width/2/Math.tan(.78)) };
   }
   const onScreen = p => {
     const d = p.map((v, i) => v - camera.eye[i]), along = v => d[0]*v[0] + d[1]*v[1] + d[2]*v[2], z = along(camera.ahead); if (z < .3) return null;
@@ -129,35 +132,57 @@ async function start() {
       return { pose: m, show, row: key < 0 ? row : -1, tint: state.look === 'objects' ? [...(PAINTS[stage.objects[row - 1].kind] ?? [.7, .7, .7]), .8] : undefined };
     });
   }
-  const people = new Map(), body = o => people.get(o) ?? people.set(o, figure(o.size)).get(o);
+  // How somebody walks or rides: found once, from the way their box goes.
+  const gaits = new Map();
+  function gait(o) {
+    if (!gaits.has(o)) {
+      const list = []; let step = 0, far = 0, way = null;
+      for (let i = 0; i <= last; i++) {
+        const m = pose(o.row, i), a = pose(o.row, Math.max(0, i - 6)) ?? m, b = pose(o.row, Math.min(last, i + 6)) ?? m, dt = (Math.min(last, i + 6) - Math.max(0, i - 6))/stage.rate, go = m ? [b[3] - a[3], b[7] - a[7]] : [0, 0], long = Math.hypot(...go), speed = long/dt;
+        if (speed > .35) way = go.map(v => v/long); else if (!way && m) { const n = Math.hypot(m[0], m[4]) || 1; way = [m[0]/n, m[4]/n]; }
+        const stride = o.size[2]*(.4 + .36*Math.min(1.8, speed/1.3)); list.push({ speed, step, stride, far, way }); step += speed/stage.rate/stride; far += speed/stage.rate;
+      }
+      gaits.set(o, list);
+    }
+    const list = gaits.get(o), i = Math.min(last - 1, Math.floor(state.at)), t = state.at - i, a = list[i], b = list[i + 1]; return { ...a, step: a.step + (b.step - a.step)*t, far: a.far + (b.far - a.far)*t };
+  }
+  // What the springs of the car feel at every frame: how fast it is, how it brakes and how it turns.
+  const ride = Array.from({ length: stage.frames }, (_, i) => {
+    const from = Math.max(0, i - 4), to = Math.min(last, i + 4), a = pose(0, from), b = pose(0, to), dt = (to - from)/stage.rate;
+    return { speed: Math.hypot(b[3] - a[3], b[7] - a[7])/dt, yaw: Math.atan2(a[2]*b[6] - a[6]*b[2], a[2]*b[2] + a[6]*b[6])/dt, far: 0 };
+  });
+  ride.forEach((r, i) => { r.push = (ride[Math.min(last, i + 5)].speed - ride[Math.max(0, i - 5)].speed)*stage.rate/10; if (i) r.far = ride[i - 1].far + r.speed/stage.rate; });
+  const springs = [[0, 0], [0, 0]];
+  function bounce(seconds) {
+    const r = ride[Math.round(state.at)], t = Math.min(seconds, .033);
+    [clamp(-r.push*.012, -.03, .03), clamp(r.speed*r.yaw*.012 - state.lean*.14, -.05, .05)].forEach((goal, k) => { const s = springs[k]; s[1] += ((goal - s[0])*70 - s[1]*8)*t; s[0] += s[1]*t; if (Math.abs(s[1]) > 2e-3) dirty = true; });
+  }
   const FLOOR = 1.5;   // how high the camera sits over the road
   function drawCar(me, ax, ay) {
-    const at = ([x, y, z]) => [me.at[0] + ax*x + ay*y, me.at[1] + ay*x - ax*y, me.at[2] - FLOOR + z], list = [];
-    const corner = (p, colour, alpha) => list.push(...p, ...colour, alpha), middle = at([-.55, 0, .02]);
-    for (let i = 0; i < 24; i++) {   // its shadow, soft towards the edge
-      const rim = far => [0, 1].map(k => { const t = (i + k)*Math.PI/12, x = Math.cos(t), y = Math.sin(t), p = (Math.abs(x)**4 + Math.abs(y)**4)**-.25; return at([-.55 + x*p*2.45*far, y*p*1*far, .02]); });
-      const [a, b] = rim(.8), [c, d] = rim(1.35), dark = [0, 0, 0];
-      corner(middle, dark, .6); corner(a, dark, .6); corner(b, dark, .6); corner(a, dark, .6); corner(b, dark, .6); corner(c, dark, 0); corner(b, dark, .6); corner(c, dark, 0); corner(d, dark, 0);
-    }
-    scene.parked = { at: at([-.58, 0, 0]), heading: [ax, ay] };
-    scene.faces(list);
+    const at = ([x, y, z]) => [me.at[0] + ax*x + ay*y, me.at[1] + ay*x - ax*y, me.at[2] - FLOOR + z];
+    const i = Math.min(last - 1, Math.floor(state.at)), r = ride[i], gone = r.far + (ride[i + 1].far - r.far)*(state.at - i);
+    scene.parked = { at: at([-.58, 0, 0]), heading: [ax, ay], tip: springs.map(s => s[0]), spin: gone/.34, steer: clamp(Math.atan(2.7*r.yaw/Math.max(r.speed, 1)), -.5, .5) - state.lean, brake: smooth((-r.push - .5)/1.5) };
   }
   function marks() {
-    const list = [], ghosts = [], me = car(), [ax, ay] = [Math.cos(me.heading - state.lean), Math.sin(me.heading - state.lean)];
-    scene.parked = null; if (view.away < 5) scene.faces([]); else drawCar(me, ax, ay);
+    const list = [], ghosts = [], limbs = [], cars = [], me = car(), [ax, ay] = [Math.cos(me.heading - state.lean), Math.sin(me.heading - state.lean)];
+    scene.parked = null; if (view.away >= 5) drawCar(me, ax, ay);
     if (state.mode !== 'drive') for (let f = Math.ceil(state.at/3)*3; f + 3 <= last; f += 3) for (const y of [-.8, .8]) {
       const [a, b] = [f, f + 3].map(k => { const m = pose(0, k), h = Math.atan2(m[6], m[2]); return [m[3] + Math.sin(h)*y, m[7] - Math.cos(h)*y, m[11] - FLOOR]; });
       list.push([a, b, [1, 1, 1, .5*(1 - (f - state.at)/last)], 2]);
     }
     for (const o of asked) {
       const m = pose(o.row), lost = gone(o), chosen = state.chosen === o; if (!m) continue;
-      if (lost || chosen || state.look === 'objects') for (const [a, b] of o.edges) list.push([put(m, a), put(m, b), lost ? [1, .25, .2, chosen ? 1 : .55] : [1, 1, 1, chosen ? 1 : .35], chosen ? 2.5 : 1.2]);
+      const alive = o.kind === 'Person' || o.kind === 'Rider', shaped = lost && (alive || KINDS[o.kind] === 'Car');
+      if (lost && !shaped || chosen || state.look === 'objects') for (const [a, b] of o.edges) list.push([put(m, a), put(m, b), lost ? [1, .25, .2, chosen ? 1 : .55] : [1, 1, 1, chosen ? 1 : .35], chosen ? 2.5 : 1.2]);
       if (!lost) continue;
-      if (o.kind === 'Person' || o.kind === 'Rider') for (const p of body(o)) ghosts.push(...put(m, p));
+      if (alive) {
+        const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]];
+        for (const [a, b, r, s] of o.kind === 'Rider' ? rider(o.size, g.far) : walker(o.size, g.step, g.stride, g.speed)) limbs.push(...put(stand, a), r, ...put(stand, b), s);
+      } else if (shaped) { const n = Math.hypot(m[0], m[4]); cars.push({ at: [m[3], m[7], m[11] - o.size[2]/2], heading: [m[0]/n, m[4]/n], grow: [o.size[0]/4.36, o.size[1]/2.05, o.size[2]/1.15] }); }
       const own = dots.get(o.row) ?? []; for (let i = 0; i < Math.min(own.length, 2400); i += 3) ghosts.push(...put(m, [own[i], own[i + 1], own[i + 2]]));
     }
     const k = scene.canvas.width/scene.canvas.clientWidth; for (const line of list) line[3] *= k;
-    scene.lines(list); scene.dots(new Float32Array(ghosts));
+    scene.lines(list); scene.dots(new Float32Array(ghosts)); scene.limbs(limbs); scene.ghosts = cars;
   }
 
   // Short labels over the ones who are missing, the closest first.
@@ -229,13 +254,27 @@ async function start() {
       if (!scene.streets.has(weather)) {
         const exact = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, image = (end, options) => get(folder + weather + end, 'blob').then(blob => createImageBitmap(blob, options));
         wait(0); const [pack, sky, detail, far] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null)]);
-        if (mine !== turn) return; scene.add(weather, pack, sky, detail, far);
+        if (mine !== turn) return; scene.add(weather, pack, sky, detail, far); if (!small) sharpen(weather).catch(error => console.warn(error));
       }
     } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }
     $('wait').textContent = ''; if (weather === state.weather) return;
     const from = state.weather; state.weather = weather; wave = from && !calm ? { from, began: null, radius: 0, done: 0, middle: car().at } : null;
     for (const name of [...scene.streets.keys()].slice(0, small ? -2 : -4)) if (name !== weather && name !== from) scene.remove(name);
     refresh(); screen?.pause(); const next = await video(weather); if (mine === turn) screen = next;
+  }
+
+  /** Fetches the finer layer of a street, frame by frame: first the size of each, then the pictures. */
+  async function sharpen(weather) {
+    const reply = await fetch(folder + weather + '.fine'); if (!reply.ok) return; const reader = reply.body.getReader(); let left = new Uint8Array(0);
+    const take = async count => {
+      const parts = [left]; let have = left.length; while (have < count) { const { done, value } = await reader.read(); if (done) throw new Error('A finer layer ends too early'); parts.push(value); have += value.length; }
+      const all = new Uint8Array(have); let at = 0; for (const part of parts) { all.set(part, at); at += part.length; } left = all.slice(count); return all.slice(0, count);
+    };
+    const sizes = new Uint32Array((await take(4*KEYS.length)).buffer);
+    for (let k = 0; k < KEYS.length; k++) {
+      const image = await createImageBitmap(new Blob([await take(sizes[k])], { type: 'image/webp' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }), there = scene.sharpen(weather, k, image);
+      image.close(); if (!there) return reader.cancel(); dirty = true;
+    }
   }
 
   // ------------------------------------------------------------ hands
@@ -275,10 +314,13 @@ async function start() {
     button.onpointerup = button.onpointercancel = () => state.keys.delete(button.value); button.oncontextmenu = e => e.preventDefault();
   }
   $('play').onclick = () => play(!state.playing); $('time').oninput = e => { play(false); state.at = +e.target.value; dirty = true; };
-  const fit = () => { canvas.width = Math.round(canvas.clientWidth*sharp); canvas.height = Math.round(canvas.clientHeight*sharp); dirty = true; };
+  // The screen in its own pixels, and the Gaussians, which are soft anyway, in about those of the page.
+  const pixels = Math.min(devicePixelRatio || 1, small ? 1.75 : 2), soft = small ? .9 : 1.1;
+  const fit = () => { const most = Math.max(.8, pixels*sharp); canvas.width = Math.round(canvas.clientWidth*most); canvas.height = Math.round(canvas.clientHeight*most); scene.coarse = Math.min(1, soft*sharp/most); dirty = true; };
   new ResizeObserver(fit).observe(canvas);
   canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); $('wait').textContent = 'The graphics card stopped answering. Reload the page.'; });
-  scene.onorder = () => { dirty = true; };
+  let late = false, fresh = false;   // whether to ask for the order of the Gaussians again, and whether one has just come
+  scene.onorder = again => { if (late || again) dirty = true; late = false; fresh = true; };
 
   // ------------------------------------------------------------ frame by frame
 
@@ -293,12 +335,15 @@ async function start() {
     if (state.playing && passed < 500) { slow = passed > 30 ? slow + 1 : Math.max(0, slow - .5); if (slow > 25 && sharp > .55) { sharp *= .82; slow = 0; fit(); } }
     if (state.playing) { state.at += seconds*stage.rate*SPEED; if (state.at >= last) { state.at = 0; state.side = 0; view.aim = null; } $('time').value = state.at; dirty = true; }
     if (wave) { wave.began ??= now; const t = (now - wave.began)/2600; wave.radius = 150*t*t*t + 14*t; wave.done = t; if (t >= 1) wave = null; dirty = true; }
-    const old = camera; camera = move(seconds);
+    const old = camera; camera = move(seconds); bounce(seconds);
     if (old && camera.eye.concat(camera.ahead).some((v, i) => Math.abs(v - old.eye.concat(old.ahead)[i]) > 2e-4)) dirty = true;
-    if (!dirty && ++still > 3) return; if (dirty) still = 0; dirty = false;
-    for (let row = 1; row <= stage.objects.length; row++) places.set(pose(row) ?? new Float32Array(12), row*12);
-    const names = wave ? [wave.from, state.weather] : [state.weather]; names.forEach(arrange); scene.moved(places); scene.order(names, camera);
-    marks(); scene.draw(camera, state.weather, wave, state.look); label(); film();
+    // Once nothing moves any more, some more pictures are joined to a better one.
+    const moved = dirty; still = moved ? 0 : fresh ? Math.min(still, 24) : still + 1; if (still > 48) return; dirty = fresh = false;
+    if (moved) {
+      for (let row = 1; row <= stage.objects.length; row++) places.set(pose(row) ?? new Float32Array(12), row*12);
+      const names = wave ? [wave.from, state.weather] : [state.weather]; names.forEach(arrange); scene.moved(places); late = !scene.order(names, camera);
+    }
+    marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, ...AIR[state.weather], ...(calm || state.mode === 'above') && { snow: false, rain: false } }); label(); film();
   });
 }
 const SPEED = .5;   // of real time: the stretch is only five seconds long

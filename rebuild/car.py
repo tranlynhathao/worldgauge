@@ -100,6 +100,33 @@ def fewer(place: np.ndarray, facing: np.ndarray, faces: np.ndarray, most: int):
     return corners[solid].reshape(-1, 3), (options * share[..., None]).sum(2).reshape(-1, 3)
 
 
+def lit(place: np.ndarray, facing: np.ndarray) -> np.ndarray:
+    """The share of the light from above that reaches every corner past the rest of the car, 1 where nothing is in
+    the way. From each of many directions, whatever lies deeper than the first surface is in the shade."""
+    corners = place.reshape(-1, 3, 3)
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1) / 2
+    random = np.random.default_rng(1)
+    which = random.choice(len(corners), 1_500_000, p=area / area.sum())
+    share = random.dirichlet((1, 1, 1), len(which))
+    surface = np.einsum("nc,ncx->nx", share, corners[which])
+    directions = random.normal(size=(256, 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    directions[:, 2] = np.abs(directions[:, 2])
+    start = place + 0.02 * facing
+    got, most = np.zeros(len(place)), np.full(len(place), 1e-9)
+    for to in directions:
+        side = np.cross(to, [1, 0, 0] if abs(to[0]) < 0.9 else [0, 1, 0])
+        side /= np.linalg.norm(side)
+        axes = np.stack([side, np.cross(to, side)])
+        (x, y), (u, v) = (((axes @ p.T + 4) / 0.012).astype(int) for p in (surface, start))
+        first = np.full((680, 680), -np.inf)
+        np.maximum.at(first, (x, y), surface @ to)
+        cosine = (facing @ to).clip(0)
+        most += cosine
+        got += cosine * (start @ to > first[u, v] - 0.012)
+    return np.where(most > 0.05 * len(directions), got / most, 0.25)
+
+
 def main(source: str, out: str) -> None:
     by_kind = defaultdict(list)
     for name, material, place, facing, faces in read(Path(source)):
@@ -116,7 +143,8 @@ def main(source: str, out: str) -> None:
     corners = np.zeros(len(place), [("place", "<i2", 3), ("facing", "<i2", 3), ("kind", "<u2")])
     corners["place"] = ((place - middle) * 10000).round()  # tenths of a millimetre
     corners["facing"] = (facing / np.linalg.norm(facing, axis=1, keepdims=True) * 32767).round()
-    corners["kind"] = kinds
+    facing /= np.linalg.norm(facing, axis=1, keepdims=True)
+    corners["kind"] = kinds + 256 * (lit(place - middle, facing) * 255).round().astype(int)  # two bytes
     different, order = np.unique(corners, return_inverse=True)
     data = struct.pack("<2I", len(different), len(order)) + different.tobytes()
     data += order.astype(np.uint16 if len(different) < 65536 else np.uint32).tobytes()
