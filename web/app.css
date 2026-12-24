@@ -27,15 +27,17 @@ header p { margin: 0; max-width: 54ch; font-size: 17px; line-height: 1.4; font-w
 #tags { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 #tags button { position: absolute; left: 0; top: 0; pointer-events: auto; min-height: 28px; padding: 3px 10px; border-radius: 6px; font-size: 15px; white-space: nowrap; background: #0e1114e6; color: #fff; font-variant-numeric: tabular-nums; will-change: transform; }
 #tags .gone { background: var(--gone); }
+#tags span { position: absolute; left: 0; top: 0; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; text-shadow: 0 0 4px #000, 0 0 2px #000; will-change: transform; } #tags .close { padding: 1px 5px; border-radius: 4px; background: #0e1114d9; text-shadow: none; }
 button { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; border-radius: 8px; min-height: 44px; padding: 4px 12px; cursor: pointer; }
 :focus-visible { outline: 3px solid var(--gone); outline-offset: 2px; }
 #controls { pointer-events: none; position: absolute; inset: auto 20px max(20px, env(safe-area-inset-bottom)); display: grid; gap: 8px; justify-items: start; }
 .choice, #play, #pace, #time { pointer-events: auto; }
 
 .choice { display: flex; gap: 2px; padding: 3px; border-radius: 11px; background: #0e1114d9; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-.choice button { padding: 4px 13px; font-weight: 500; white-space: nowrap; }
+.choice button { flex: none; padding: 4px 13px; font-weight: 500; white-space: nowrap; }
 .choice button:hover { background: #fff2; }
 .choice [aria-checked=true], .choice [aria-checked=true]:hover { background: #fff; color: #15181b; font-weight: 600; }
+.choice b { display: inline-block; min-width: 19px; margin-left: 6px; padding: 0 5px; border-radius: 10px; background: var(--gone); color: #fff; font-size: 13px; font-weight: 600; line-height: 19px; font-variant-numeric: tabular-nums; }
 .bar { display: flex; gap: 10px; align-items: center; width: 100%; }
 #play { flex: none; width: 50px; height: 50px; padding: 0; display: grid; place-items: center; border-radius: 11px; background: #fff; color: #15181b; }
 #play::before { content: ""; width: 26px; height: 26px; background: currentColor; -webkit-mask: var(--icon) center/contain no-repeat; mask: var(--icon) center/contain no-repeat;
@@ -53,11 +55,12 @@ aside { overflow-y: auto; border-left: 1px solid var(--line); }
 #picture { position: sticky; top: 0; z-index: 1; background: #000; line-height: 0; }
 #picture span { position: absolute; left: 10px; bottom: 10px; line-height: 1.3; font-size: 14px; font-weight: 600; color: #fff; background: #0e1114d9; padding: 3px 8px; border-radius: 6px; }
 #video { aspect-ratio: 1280/704; } #video video, #marks { position: absolute; inset: 0; width: 100%; height: 100%; }
-#said { margin: 16px 24px 8px; font-size: 20px; line-height: 1.35; font-weight: 500; text-wrap: pretty; min-height: 2.7em; }
+#said { margin: 16px 24px 8px; font-size: 20px; line-height: 1.35; font-weight: 500; text-wrap: pretty; min-height: 2.7em; } #more { margin: 0 24px 10px; color: var(--soft); text-wrap: pretty; }
 #table { padding: 0 12px; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 0 2px; height: 44px; text-align: center; font-weight: 500; }
 th { height: 34px; font-size: 13px; color: var(--soft); }
+th.many { color: light-dark(#c81e15, #ff6a60); font-weight: 600; } thead tr + tr th { height: 30px; font-size: 15px; font-variant-numeric: tabular-nums; } thead tr + tr th:first-child { font-size: 13px; }
 th:first-child, td:first-child { text-align: left; padding-left: 12px; white-space: nowrap; }
 tbody tr { cursor: pointer; border-top: 1px solid var(--line); }
 tbody tr:hover, tbody tr[aria-selected=true] { background: var(--line); }
@@ -75,6 +78,7 @@ footer p { margin: 0 0 8px; } a { color: inherit; }
   #stage { height: 82svh; min-height: 480px; } aside { border: 0; overflow: visible; } #picture { position: relative; }
   header { padding: 14px 16px 50px; } header p { font-size: 15px; } #street { margin-top: 8px; }
   #controls { inset: auto 10px 10px; gap: 6px; } .bar { gap: 6px; } .choice button { padding: 4px 9px; min-height: 42px; font-size: 15px; } .pair { gap: 6px; }
-  #said { margin-inline: 18px; font-size: 18px; } .key, #proof, footer { margin-inline: 18px; } #table { padding: 0 6px; }
+  #weathers { width: 100%; } #weathers button { flex: 1 1 0; padding: 4px 0; font-size: clamp(11px, 3.3vw, 15px); line-height: 1.25; } #weathers b { display: block; width: max-content; min-width: 17px; margin: 1px auto 0; font-size: 12px; line-height: 17px; }
+  #said { margin-inline: 18px; font-size: 18px; } .key, #more, #proof, footer { margin-inline: 18px; } #table { padding: 0 6px; }
 }
 @media (max-width: 430px) { .pair .choice button { padding: 4px 6px; font-size: 13.5px; } }

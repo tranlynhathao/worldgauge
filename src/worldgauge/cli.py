@@ -459,7 +459,7 @@ def _stage(args: argparse.Namespace) -> None:
     store = cosmos.Store(args.data)
     videos, verdicts = _videos(args, store), _verdicts(args, store)
     scene = store.scene(next(iter(videos)).clip, args.chunk)
-    keys = stage.write(scene, videos, [row for video in videos for row in verdicts[video]()], args.out)
+    keys = stage.write(scene, store, videos, [row for video in videos for row in verdicts[video]()], args.out)
     if args.pasted:
         _proofs(args, scene, videos, keys)
 
@@ -747,7 +747,7 @@ def main() -> None:
     against.add_argument("--scores", type=Path, required=True, help="the output of `overlap`")
     against.set_defaults(run=_compare)
 
-    show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web")
+    show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web: needs scipy")
     show.add_argument("--sample", type=Path, required=True)
     show.add_argument("--found", type=Path, required=True, help="the output of `detect`")
     show.add_argument("--confirmed", type=Path, help="the output of `confirm`")

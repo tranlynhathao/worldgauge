@@ -1,19 +1,21 @@
 import { Scene, load } from './street.js';
+import { Chart } from './chart.js';
 import { Shots, pieces } from './shots.js';
 import { Lens, corners, edges, walker, rider } from './shapes.js';
 
 const $ = id => document.getElementById(id);
 const NAMES = { Foggy: 'Fog', Golden_hour: 'Golden', Morning: 'Morning', Night: 'Night', Rainy: 'Rain', Snowy: 'Snow', Sunny: 'Sun' };
 const KINDS = { Person: 'Person', Rider: 'Rider', Automobile: 'Car', Heavy_truck: 'Truck', Bus: 'Bus', Trailer: 'Trailer', Other_vehicle: 'Vehicle', Train_or_tram_car: 'Tram', Trolley_bus: 'Trolley bus' };
-const PAINTS = { Person: [1, .72, .2], Rider: [1, .5, .15], Automobile: [.25, .62, 1], Bus: [.2, .85, .75], Heavy_truck: [.55, .5, 1] };
+const WHEN = { Foggy: 'in fog', Golden_hour: 'in golden light', Morning: 'in the morning', Night: 'at night', Rainy: 'in the rain', Snowy: 'in the snow', Sunny: 'in the sun' };
 const STATES = { drawn: 'found', 'at times': 'partly', missing: 'gone', unclear: 'unclear' }, LEVELS = { found: 'found', partly: 'there at times', gone: 'missing', either: 'one of two is missing', unclear: 'cannot be told' }, KEYS = Array.from({ length: 18 }, (_, i) => Math.round(i*120/17));
 const level = look => look?.either ? 'either' : STATES[look?.state] ?? 'found', INKS = { found: '#2fd576', partly: '#ffb52e', gone: '#ff4136', unclear: '#fff' };
+const PAPER = { found: [.2, .86, .48], partly: [1, .71, .2], gone: [1, .2, .15], unclear: [.74, .78, .85] };   // the same for what lies in the street
 const alive = o => o.kind === 'Person' || o.kind === 'Rider';
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v)), smooth = t => { t = clamp(t, 0, 1); return t*t*(3 - 2*t); };
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, small = matchMedia('(max-width: 860px)').matches;
 // How each camera hangs: metres behind what it looks at, how far that is ahead of the car, and the angle down. The one that
 // follows stays low, close to where the video was filmed from. The driver looks up as far as the video needs to fill the view.
-const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, drive: { away: 0, ahead: 0, pitch: -.175, low: 0 }, above: { away: 34, ahead: 11, pitch: 1.2, low: -1 } };
+const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, drive: { away: 0, ahead: 0, pitch: -.175, low: 0 }, above: { away: 56, ahead: 13, pitch: .96, low: -1.5 } };
 
 // What the viewer adds to a weather: a glow around its lamps, the beams of the car, and what falls.
 const AIR = { Night: { glow: .9, beam: 1 }, Foggy: { glow: .25, beam: .3 }, Rainy: { glow: .35, beam: .4, rain: true }, Snowy: { glow: .3, beam: .3, snow: true } };
@@ -39,8 +41,7 @@ async function start() {
 
   const scene = new Scene($('world')), alone = wanted.has('photograph'), raw = alone || wanted.has('raw'), lens = new Lens(stage.lens, stage.size);
   scene.wheels('car.gz').then(() => { dirty = true; }, () => {});   // without it the street is still there
-  const way = Array.from({ length: 14 }, (_, i) => { const m = pose(0, i*last/13); return [m[3], m[7]]; }), beyond = (a, b, far) => { const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return b.map((v, k) => v + (v - a[k])/long*far); };
-  scene.way.set([beyond(way[1], way[0], 9), ...way, beyond(way[12], way[13], 45)].flat());
+  const way = Array.from({ length: 14 }, (_, i) => { const m = pose(0, i*last/13); return [m[3], m[7]]; });
   const rows = new Map(stage.objects.map((o, i) => [o.id, i + 1]));
   const asked = stage.objects.map((o, i) => ({ ...o, row: i + 1, edges: edges(o.size), corners: corners(o.size) })).filter(o => o.asked).sort((a, b) => a.near - b.near);
   // Where the only figure is that of a neighbour, one of the two is missing.
@@ -55,6 +56,19 @@ async function start() {
   // The films of a weather: what the driver sees, which is the video, and repaired views from behind the car and from both sides of there.
   const shots = new Shots(scene.gl, small ? 8 : 12, places, () => { dirty = true; });
   const gone = o => level(o.asked[state.weather]) === 'gone', either = o => level(o.asked[state.weather]) === 'either';
+  /** How many should be in the video of a weather and are not. Of two who go side by side one can be missing. */
+  const lost = weather => asked.filter(o => ['gone', 'either'].includes(level(o.asked[weather])));
+  // The way of the car, and on from its end straight ahead. How close somebody comes to it counts only where the car has not been yet.
+  const road = Array.from({ length: stage.frames + 12 }, (_, i) => { const m = pose(0, Math.min(i, last)), n = Math.hypot(m[2], m[6]), on = 3*Math.max(0, i - last); return [m[3] + m[2]/n*on, m[7] + m[6]/n*on]; });
+  function beyond(o, at = state.at) {   // the place on the way of the car that is closest to somebody, and how far that is
+    const m = pose(o.row, at); let best = null; if (!m) return best;
+    for (let i = Math.floor(at); i < road.length - 1; i++) {
+      const [a, b] = [road[i], road[i + 1]], d = [b[0] - a[0], b[1] - a[1]], t = clamp(((m[3] - a[0])*d[0] + (m[7] - a[1])*d[1])/Math.max(d[0]**2 + d[1]**2, 1e-9), 0, 1), place = [a[0] + d[0]*t, a[1] + d[1]*t], away = Math.hypot(m[3] - place[0], m[7] - place[1]);
+      if (!best || away < best.away) best = { away, place };
+    }
+    return best;
+  }
+  for (const o of asked) o.beside = Math.min(...Array.from({ length: Math.ceil(stage.frames/4) }, (_, i) => beyond(o, 4*i)?.away ?? Infinity));
   let wave = null, dirty = true, camera = null;
   let pace = 34, going = false;   // milliseconds from one picture of the screen to the next, measured while nothing is drawn yet
   requestAnimationFrame(function tick(last) { if (!going) requestAnimationFrame(time => { pace = Math.min(pace, time - last); tick(time); }); });
@@ -123,8 +137,8 @@ async function start() {
     const goal = CAMERAS[state.mode], near = 1 - Math.exp(-seconds*state.pull), me = car(), chosen = state.chosen && pose(state.chosen.row);
     const steer = (state.keys.has('right') ? 1 : 0) - (state.keys.has('left') ? 1 : 0);
     state.lean += (steer*.16 - state.lean)*(1 - Math.exp(-seconds*4)); state.side = clamp(state.side + state.lean*seconds*18, -3.4, 3.4);
-    for (const key of ['away', 'ahead', 'pitch', 'low']) view[key] += (goal[key]*(key === 'away' ? state.zoom : 1) - view[key])*near;
-    if (chosen && state.mode !== 'drive') { view.away += (8*state.zoom - view.away)*near; view.ahead += (0 - view.ahead)*near; }
+    for (const key of ['away', 'ahead', 'pitch', 'low']) view[key] += (goal[key]*(key === 'away' ? state.zoom : 1) - (state.mode === 'above' && key === 'ahead' && canvas.clientWidth < 700 ? 9 : 0) - view[key])*near;
+    if (chosen && state.mode !== 'drive') { view.away += ((state.mode === 'above' ? 17 : 8)*state.zoom - view.away)*near; view.ahead += (0 - view.ahead)*near; }
     view.yaw += (state.yaw - view.yaw)*(1 - Math.exp(-seconds*14)); view.tilt += (state.tilt - view.tilt)*(1 - Math.exp(-seconds*14));
     const ahead = [Math.cos(me.heading), Math.sin(me.heading)];
     const aim = chosen && state.mode !== 'drive' ? [chosen[3], chosen[7], chosen[11]] : [me.at[0] + ahead[0]*view.ahead, me.at[1] + ahead[1]*view.ahead, me.at[2] + view.low];
@@ -163,7 +177,7 @@ async function start() {
       const show = key < 0 ? 1 : key === i ? 1 - turned : key === i + 1 ? turned : 0; if (!show) return null;
       if (!object) return { pose: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], show };
       const row = rows.get(object), m = row && pose(row); if (!m) return null;
-      return { pose: m, show, row: key < 0 ? row : -row, tint: state.look === 'objects' ? [...(PAINTS[stage.objects[row - 1].kind] ?? [.7, .7, .7]), .8] : undefined };
+      return { pose: m, show, row: key < 0 ? row : -row };
     });
   }
   // How somebody walks or rides: found once, from the way their box goes.
@@ -207,7 +221,8 @@ async function start() {
     for (const o of asked) {
       const m = pose(o.row), lost = gone(o), chosen = state.chosen === o; if (!m) continue;
       const shaped = lost && (alive(o) || KINDS[o.kind] === 'Car');
-      if (lost && !shaped || chosen || state.look === 'objects') for (const [a, b] of o.edges) list.push([put(m, a), put(m, b), lost ? [1, .25, .2, chosen ? 1 : .55] : [1, 1, 1, chosen ? 1 : .35], chosen ? 2.5 : 1.2]);
+      const how = o.asked[state.weather] && level(o.asked[state.weather]), ink = state.look === 'objects' && how ? PAPER[how === 'either' ? 'found' : how] : [1, 1, 1];
+      if (lost && !shaped || chosen || state.look === 'objects') for (const [a, b] of o.edges) list.push([put(m, a), put(m, b), lost ? [1, .25, .2, chosen ? 1 : .55] : [...ink, chosen ? 1 : .5], chosen ? 2.5 : 1.2]);
       if (!lost) continue;
       if (alive(o)) {
         const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]];
@@ -219,18 +234,62 @@ async function start() {
     scene.lines(list); scene.dots(new Float32Array(ghosts)); scene.limbs(limbs); scene.ghosts = cars;
   }
 
+  // ------------------------------------------------------------ the street from above
+
+  const chart = alone || !stage.map ? null : new Chart(scene);
+  let charted = null;   // the map and what the laser scanner measured are fetched before they are needed, but after all that is seen first
+  const survey = () => charted ??= chart && Promise.all([get(folder + 'map.bin', 'arrayBuffer'), get(folder + 'road.webp', 'blob').then(blob => createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'premultiply' }))])
+    .then(([bytes, image]) => { chart.load(stage.map, bytes, image, origin, way); image.close(); dirty = true; }, error => { console.warn(error); charted = null; });
+  const every = stage.objects.map((o, i) => asked.find(a => a.row === i + 1) ?? { ...o, row: i + 1 }).filter(o => KINDS[o.kind]);
+  const ways = new Map(asked.map(o => [o, Array.from({ length: Math.floor(last/5) + 1 }, (_, i) => pose(o.row, i*5)).filter(Boolean).map(m => [m[3], m[7]])]));
+  function plan() {
+    const me = car(), [ax, ay] = [Math.cos(me.heading - state.lean), Math.sin(me.heading - state.lean)], up = Math.atan2(camera.ahead[1], camera.ahead[0]), beat = state.at/stage.rate*.8%1, name = state.weather, objects = state.look === 'objects';
+    chart.begin(); drawCar(me, ax, ay); chart.fan(me.at, me.heading, 1.04, 46, [.6, .76, 1, .24]);
+    chart.band(Array.from({ length: 12 }, (_, i) => pose(0, state.at + (last - state.at)*i/11)).map(m => [m[3], m[7]]), 1.9, [1, 1, 1, .3], [1, 1, 1, .05]); chart.shadow([me.at[0] - .58*ax, me.at[1] - .58*ay], [ax, ay], 4.5, 1.9, .6);
+    if (state.look === 'depth') {
+      for (const far of RINGS) chart.arc(me.at, far - .07, far + .07, 0, 2*Math.PI, [1, 1, 1, .42]);
+      for (const o of asked) { const a = o.asked[name], near = a && alive(o) && beyond(o), m = near && pose(o.row); if (near && near.away < 30) chart.band([[m[3], m[7]], near.place], .16, [...PAPER[level(a) === 'either' ? 'gone' : level(a)], .95]); }
+    }
+    for (const o of every) {
+      const m = pose(o.row); if (!m) continue; const a = o.asked?.[name], how = a ? level(a) : null, ink = PAPER[how === 'either' ? 'gone' : how], at = [m[3], m[7]], n = Math.hypot(m[0], m[4]) || 1, heading = [m[0]/n, m[4]/n], [long, wide, high] = o.size, person = alive(o), reach = person ? .5*long + .55 : Math.hypot(long, wide)/2 + .35, foot = m[11] - high/2; if (how && person) chart.band(ways.get(o), .14, [...ink, .5]); if (Math.abs(foot - chart.ground(...at)) > .4) chart.level = foot;
+      if (objects && o.asked) stage.weathers.forEach((w, i) => { const b = o.asked[w], now = w === name, part = 2*Math.PI/stage.weathers.length, from = up - i*part - .05; if (b) chart.arc(at, reach, reach + (now ? .85 : .5), from, from - part + .1, [...PAPER[level(b) === 'either' ? 'gone' : level(b)], now ? 1 : .8]); });
+      else if (how && (person || how === 'gone')) {
+        if (how === 'gone') { chart.arc(at, 0, reach, 0, 2*Math.PI, [...ink, .3]); chart.arc(at, reach + 2.2*beat, reach + 2.2*beat + .16, 0, 2*Math.PI, [...ink, .9*(1 - beat)]); }
+        if (how === 'either') { chart.arc(at, reach, reach + .2, up, up + Math.PI, [...PAPER.gone, 1]); chart.arc(at, reach, reach + .2, up + Math.PI, up + 2*Math.PI, [...PAPER.found, 1]); }
+        else if (how === 'unclear') for (let i = 0; i < 8; i++) chart.arc(at, reach, reach + .16, i*Math.PI/4, i*Math.PI/4 + .5, [...ink, .9]); else chart.arc(at, reach, reach + (how === 'gone' ? .24 : .16), 0, 2*Math.PI, [...ink, 1]);
+      }
+      const pale = (c, much) => c.map(v => v + (.86 - v)*much);
+      if (person) {
+        const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]], tint = how === 'gone' ? [...ink, .75] : how ? [...pale(ink, .55), .15] : [.42, .46, .53, 0];
+        chart.person((o.kind === 'Rider' ? rider(o.size, g.far) : walker(o.size, g.step, g.stride, g.speed)).map(([a, b, r, s]) => [put(stand, a), put(stand, b), r, s]), tint);
+      } else {
+        chart.shadow(at, heading, long, wide, .55);
+        chart.vehicle(o.kind === 'Automobile' ? 'car' : 'box', [...at, foot], heading, o.size, [...(how === 'gone' ? ink : objects && how ? pale(ink, .3) : how ? [.62, .66, .72] : [.27, .3, .36]), 0]);
+      }
+      chart.level = null;
+    }
+  }
+
+  // How far the rings around the car are, and how close somebody who is missing comes to its way.
+  const RINGS = [10, 20, 30, 40, 50], metres = Array.from({ length: RINGS.length + 6 }, () => $('tags').appendChild(document.createElement('span')));
+  function measure() {
+    const shown = state.mode === 'above' && state.look === 'depth' && chart?.shown > .5, me = car(), head = document.querySelector('header').getBoundingClientRect(), list = !shown ? [] : [...RINGS.map(far => [[me.at[0] + far*Math.cos(me.heading + .5), me.at[1] + far*Math.sin(me.heading + .5), me.at[2] - FLOOR], `${far} m`]),
+      ...asked.filter(o => gone(o) && alive(o)).map(o => { const near = beyond(o), m = near && pose(o.row); return near && near.away > 2 && near.away < 30 && [[(m[3] + near.place[0])/2, (m[7] + near.place[1])/2, me.at[2] - FLOOR], `${near.away.toFixed(1)} m`, true]; }).filter(Boolean).slice(0, 6)];
+    const taken = []; metres.forEach((e, i) => { const t = list[i], at = t && onScreen(t[0]), free = at && at[1] > 20 && at[0] > 20 && at[0] < scene.canvas.clientWidth - 30 && !(at[0] < head.right && at[1] < head.bottom - 50) && !taken.some(p => Math.hypot(p[0] - at[0], p[1] - at[1]) < 26); e.hidden = !free; if (!free) return; taken.push(at); e.textContent = t[1]; e.className = t[2] ? 'close' : ''; e.style.transform = `translate(${at[0].toFixed(1)}px, ${at[1].toFixed(1)}px) translate(-50%, -50%)`; });
+  }
+
   // Short labels over the ones who are missing, the closest first.
   const tags = Array.from({ length: small ? 2 : 4 }, () => $('tags').appendChild(document.createElement('button')));
   tags.forEach(tag => { tag.type = 'button'; tag.hidden = true; tag.onclick = () => choose(tag.thing); });
   function label() {
-    const me = car().at, wide = scene.canvas.clientWidth, head = document.querySelector('header').getBoundingClientRect(), taken = [];
+    const me = car().at, wide = scene.canvas.clientWidth, above = state.mode === 'above', head = document.querySelector('header').getBoundingClientRect(), taken = [];
     const list = asked.filter(o => gone(o) || state.chosen === o).map(o => { const m = pose(o.row); return m && { o, away: Math.hypot(m[3] - me[0], m[7] - me[1]), at: onScreen(put(m, [0, 0, o.size[2]/2 + .15])) }; })
-      .filter(t => t?.at && t.away < 60 && t.at[0] > 60 && t.at[0] < wide - 60 && t.at[1] > 90 && !(t.at[0] < head.right + 80 && t.at[1] < head.bottom + 40)).sort((a, b) => (b.o === state.chosen) - (a.o === state.chosen) || a.away - b.away)
-      .filter(t => !taken.some(([x, y]) => Math.abs(x - t.at[0]) < 150 && Math.abs(y - t.at[1]) < 34) && taken.push(t.at));
+      .filter(t => t?.at && t.away < 60 && t.at[0] > 60 && t.at[0] < wide - (above ? 250 : 60) && t.at[1] > 90 && !(t.at[0] < head.right + 80 && t.at[1] < head.bottom + 40)).sort((a, b) => (b.o === state.chosen) - (a.o === state.chosen) || a.away - b.away)
+      .filter(t => !taken.some(([x, y]) => Math.abs(x - t.at[0]) < (above ? 230 : 150) && Math.abs(y - t.at[1]) < 34) && taken.push(t.at));
     tags.forEach((tag, i) => {
       const t = list[i]; tag.hidden = !t; if (!t) return;
       tag.thing = t.o; tag.className = gone(t.o) ? 'gone' : ''; tag.textContent = gone(t.o) ? `A ${KINDS[t.o.kind].toLowerCase()} should be here, ${t.away.toFixed(0)} m` : `${KINDS[t.o.kind]}, ${t.away.toFixed(0)} m`;
-      tag.style.transform = `translate(${t.at[0].toFixed(1)}px, ${t.at[1].toFixed(1)}px) translate(-50%, -100%)`;
+      tag.style.transform = `translate(${t.at[0].toFixed(1)}px, ${t.at[1].toFixed(1)}px) translate(${above ? '26px, -50%' : '-50%, -100%'})`;
     });
   }
 
@@ -247,7 +306,7 @@ async function start() {
     return Math.abs(right) < .3 ? '' : `, about ${Math.abs(right).toFixed(1)} m to the ${right > 0 ? 'right' : 'left'} of where ${alive(o) ? 'they' : 'it'} should be`;
   }
   function say() {
-    const o = state.chosen, here = asked.filter(gone), pairs = asked.filter(either).length;
+    const o = state.chosen; $('more').hidden = !!o;
     if (o) {
       const kind = 'A ' + KINDS[o.kind].toLowerCase(), a = o.asked[state.weather], [seen, none] = [true, false].map(which => a?.looks.filter(([, there]) => there === which).length), of = `of the ${a?.looks.length} frames looked at`, them = alive(o) ? 'them' : 'it';
       const [hit, tries] = a?.pasted ?? [], blind = tries && 4*hit < 3*tries;
@@ -258,10 +317,12 @@ async function start() {
           : `${kind}, and it cannot be told whether this video shows ${them}: what stands here may be a neighbour, or is too unclear.` }[a ? level(a) : 'unclear'] + real(o);
     } else {
       proof('');
-      const lost = here.filter(alive).length, many = asked.length, are = n => n === 1 ? 'is' : 'are', [there, unsure] = [['found', 'partly'], ['unclear']].map(some => asked.filter(o => some.includes(level(o.asked[state.weather]))).length);
-      const who = !lost ? '' : here.length === 1 ? ', a person' : lost === here.length ? ', all of them people' : `, ${lost} of them ${lost === 1 ? 'a person' : 'people'}`;
-      $('said').textContent = [here.length ? `${here.length} of the ${many} road users that the real car had in plain view ${are(here.length)} not in this video${who}.` : `${there === many ? `All ${many}` : `${there} of the ${many}`} road users that the real car had in plain view ${are(there)} in this video.`,
-        pairs && `Of ${pairs === 1 ? 'two' : `${pairs} pairs`} who should go side by side it shows only one${pairs === 1 ? '' : ' each'}.`, unsure && `Of ${unsure}${here.length || pairs ? ' more' : ''} it cannot be told.`, 'Choose one in the table to see where and why.'].filter(Boolean).join(' ');
+      const out = lost(state.weather), people = out.filter(alive), many = asked.length, are = n => n === 1 ? 'is' : 'are', [there, unsure] = [['found', 'partly'], ['unclear']].map(some => asked.filter(o => some.includes(level(o.asked[state.weather]))).length);
+      const who = !people.length ? '' : out.length === 1 ? ', a person' : people.length === out.length ? ', all of them people' : `, ${people.length} of them ${people.length === 1 ? 'a person' : 'people'}`, close = people.length > 1 ? Math.min(...people.map(o => o.beside)) : 0;
+      const counts = stage.weathers.map(w => [w, lost(w).length]), [low, high] = [Math.min, Math.max].map(pick => pick(...counts.map(([, n]) => n))), those = n => { const names = counts.filter(([, k]) => k === n).map(([w]) => WHEN[w]); return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]; };
+      $('said').textContent = [out.length ? `${out.length} of the ${many} road users that the real car had in plain view ${are(out.length)} not in this video${who}.` : `${there === many ? `All ${many}` : `${there} of the ${many}`} road users that the real car had in plain view ${are(there)} in this video.`,
+        close && `The closest of them should be ${close.toFixed(0)} m from the way of the car.`].filter(Boolean).join(' ');
+      $('more').textContent = [high > low && `The seven videos differ only in the weather, but ${low || 'nobody'} ${are(low || 1)} missing ${those(low)}, and ${high} ${those(high)}.`, unsure && `Of ${unsure} in this one it cannot be told.`].filter(Boolean).join(' ');
     }
   }
   // The place of somebody who is missing, and the same with somebody pasted into it.
@@ -272,7 +333,8 @@ async function start() {
   }
   function table() {
     const cell = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text }), top = cell('tr');
-    top.append(cell('th', 'Closest'), ...stage.weathers.map(w => { const th = cell('th', NAMES[w]); th.dataset.weather = w; return th; })); document.querySelector('thead').append(top);
+    top.append(cell('th', 'Closest'), ...stage.weathers.map(w => { const th = cell('th', NAMES[w]); th.dataset.weather = w; return th; }));
+    const sum = cell('tr'); sum.append(cell('th', 'Missing'), ...stage.weathers.map(w => { const n = lost(w).length, th = cell('th', n); th.dataset.weather = w; if (n) th.className = 'many'; return th; })); document.querySelector('thead').append(top, sum);
     for (const o of asked) {
       const row = cell('tr'), name = cell('td', KINDS[o.kind]); name.append(cell('small', `${o.near.toFixed(0)} m`)); row.append(name); row.tabIndex = 0;
       for (const w of stage.weathers) {
@@ -284,8 +346,11 @@ async function start() {
       row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); } };
       o.line = row; document.querySelector('tbody').append(row);
     }
-    for (const w of stage.weathers) $('weathers').append(option(NAMES[w], () => change(w), { weather: w }));
-    for (const [name, title] of [['follow', 'Follow'], ['drive', 'Drive'], ['above', 'Above']]) $('cameras').append(option(title, () => { Object.assign(state, { mode: name, pull: 5, yaw: 0, tilt: 0, zoom: 1 }); refresh(); }, { mode: name }));
+    for (const w of stage.weathers) {
+      const n = lost(w).length, button = option(NAMES[w], () => change(w), { weather: w }); if (n) { const mark = cell('b', n); mark.title = `${n} missing`; button.append(mark); button.setAttribute('aria-label', `${NAMES[w]}, ${n} missing`); }
+      $('weathers').append(button);
+    }
+    for (const [name, title] of [['follow', 'Follow'], ['drive', 'Drive'], ['above', 'Above']]) $('cameras').append(option(title, () => { Object.assign(state, { mode: name, pull: 5, yaw: 0, tilt: 0, zoom: 1 }); if (name === 'above') survey(); refresh(); }, { mode: name }));
     for (const [name, title] of [['picture', 'Picture'], ['depth', 'Distance'], ['objects', 'Objects']]) $('looks').append(option(title, () => { state.look = name; refresh(); }, { look: name }));
   }
   function option(text, act, data) { const button = Object.assign(document.createElement('button'), { type: 'button', textContent: text, onclick: act }); button.setAttribute('role', 'radio'); Object.assign(button.dataset, data); return button; }
@@ -293,7 +358,8 @@ async function start() {
     say(); dirty = true;
     for (const key of ['weather', 'mode', 'look']) for (const e of document.querySelectorAll(`[data-${key}]`)) { const on = e.dataset[key] === state[key]; e.tagName === 'BUTTON' ? e.setAttribute('aria-checked', on) : e.classList.toggle('now', on); }
     for (const o of asked) o.line.setAttribute('aria-selected', state.chosen === o);
-    $('steer').hidden = state.mode === 'above'; scene.bare = state.mode === 'above' && state.look === 'picture';
+    $('steer').hidden = state.mode === 'above';
+    scene.inked(new Float32Array([0, 0, 0, 0, ...stage.objects.flatMap((o, i) => { const a = o.asked && asked.find(p => p.row === i + 1).asked[state.weather]; return a ? [...PAPER[level(a) === 'either' ? 'found' : level(a)], 1] : KINDS[o.kind] ? [.5, .55, .64, .8] : [0, 0, 0, 0]; })]));
   }
   /** Turns to a road user, at a moment at which it should be in plain view. */
   async function choose(o, weather = state.weather) {
@@ -323,7 +389,7 @@ async function start() {
   /** Fetches the films of a weather. `began` is kept once the first second is there, and `behind` once the camera can draw back. */
   function films(weather) {
     const film = async (from, less, came) => { const file = `${weather}.${from}.film`; return street.has.includes(file) && shots.load(folder + file, less, came).catch(error => { console.warn(error); return false; }); }; shots.empty();
-    const began = new Promise(done => { film('inside', 0, (n, of) => { if (n === Math.min(of, 25)) done(); }).then(done); }), behind = began.then(() => film('behind', .1)); behind.then(() => weather === state.weather && film('around', .2));
+    const began = new Promise(done => { film('inside', 0, (n, of) => { if (n === Math.min(of, 25)) done(); }).then(done); }), behind = began.then(() => film('behind', .1)); behind.then(() => weather === state.weather && film('around', .2)).then(survey);
     return { began, behind };
   }
 
@@ -433,11 +499,14 @@ async function start() {
     bare = scene.shot?.whole ? 0 : bare + seconds; const street = scene.streets.get(state.weather);
     if (!small && street && !street.finest && bare > (state.pull < 2 ? 4 : .5)) { street.finest = true; sharpen(state.weather).catch(error => console.warn(error)); }
     // The pictures are shown as far as they were taken from close by, and elsewhere the street in 3D itself.
-    const shot = state.mode !== 'above' && state.look === 'picture' && !wave ? shots.near({ ...camera, at: state.at }, state.playing ? soon(small ? 4 : 7) : []) : null, want = shot ? 1 - smooth((shot.cost - 5)/6) : 0;
+    const shot = state.mode !== 'above' && !wave ? shots.near({ ...camera, at: state.at }, state.playing ? soon(small ? 4 : 7) : []) : null, want = shot ? 1 - smooth((shot.cost - 5)/6) : 0;
     shots.shown += (want - shots.shown)*(1 - Math.exp(-seconds*8)); if (Math.abs(want - shots.shown) > .004) dirty = true; else shots.shown = want;
     scene.shot = shot && shots.shown ? { ...shot, amount: shots.shown, whole: shots.shown === 1 && shot.cost < 1.2 && shots.covers(shot, camera, canvas, canvas.clientWidth < 700 ? .12 : 0) } : null;
     const air = { ...AIR[state.weather] }; if (air.glow && scene.shot && view.away < 3) air.glow *= 1 - shots.shown;   // the video has its own
-    marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, ...air, ...(calm || state.mode === 'above') && { snow: false, rain: false } }); label(); film();
+    const high = chart?.ready && (state.mode === 'above' || view.away > 18) ? 1 : 0; if (chart && chart.shown !== high) { chart.shown += (high - chart.shown)*(1 - Math.exp(-seconds*9)); if (Math.abs(high - chart.shown) < .01) chart.shown = high; dirty = true; }
+    if (!chart?.shown || chart.shown < 1) { marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, ...air, ...(calm || state.mode === 'above') && { snow: false, rain: false } }); }
+    if (chart?.shown) { plan(); chart.draw(camera, state.look, [scene.streets.get(state.weather), scene.streets.get(wave?.from)], wave, car().at, from => scene.drive(from, state.weather, scene.parked)); }
+    label(); measure(); film();
     if (state.playing && state.at > last - 2 && !kept) { kept = $('end'); Object.assign(kept, { width: canvas.width, height: canvas.height }); kept.getContext('2d').drawImage(canvas, 0, 0); }   // the end fades into the beginning
   });
 }

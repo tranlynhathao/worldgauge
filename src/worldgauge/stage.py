@@ -8,13 +8,13 @@ matrix of 32-bit floats for the camera and then for every object, frame by frame
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
-from worldgauge import cosmos, lidar
+from worldgauge import chart, cosmos, lidar
 from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Lens, Scene
 
 RATE = 24  # frames a second
@@ -22,20 +22,17 @@ _ANGLES = 512  # steps in the table from angles to pixels
 _POINT = np.dtype([("place", "<u2", 3), ("object", "u1"), ("bright", "u1")])
 
 
-def _thin(points: np.ndarray, spacing: float) -> np.ndarray:
-    """The indices of one point in each cube of this size."""
-    cells = np.floor((points - points.min(0)) / spacing).astype(np.int64)
-    across = cells.max(0) + 1
-    return np.unique((cells[:, 0] * across[1] + cells[:, 1]) * across[2] + cells[:, 2], return_index=True)[1]
-
-
-def _cloud(scene: Scene, ids: list[str], every: int) -> tuple[np.ndarray, dict, dict]:
-    """What the LiDAR measured on each object, and how freely it could see it."""
+def _sweeps(scene: Scene, every: int) -> list[lidar.Sweep]:
     start = FRAMES * scene.chunk
     first = -(-start // lidar.EVERY) * lidar.EVERY
+    return list(lidar.sweeps(scene.clip, range(first, start + FRAMES, every)))
+
+
+def _cloud(scene: Scene, ids: list[str], sweeps: Sequence[lidar.Sweep]) -> tuple[np.ndarray, dict, dict]:
+    """What the LiDAR measured on each object, and how freely it could see it."""
     own, free = {i: [] for i in range(1, len(ids) + 1)}, {}
-    for sweep in lidar.sweeps(scene.clip, range(first, start + FRAMES, every)):
-        for thing in scene.objects(sweep.label - start):
+    for sweep in sweeps:
+        for thing in scene.objects(sweep.label - FRAMES * scene.chunk):
             if thing.id not in ids:
                 continue
             local = (sweep.points - thing.pose[:3, 3]) @ thing.pose[:3, :3]
@@ -47,7 +44,7 @@ def _cloud(scene: Scene, ids: list[str], every: int) -> tuple[np.ndarray, dict, 
     whole = {i: np.concatenate(pieces) for i, pieces in own.items() if any(map(len, pieces))}
     if not whole:
         return np.empty(0, _POINT), {"count": 0, "low": [0, 0, 0], "step": 1}, free
-    thinned = [(i, p[rng.permutation(_thin(p[:, :3], 0.06))[:4000]]) for i, p in whole.items()]
+    thinned = [(i, p[rng.permutation(chart.thin(p[:, :3], 0.06))[:4000]]) for i, p in whole.items()]
     index = np.concatenate([np.full(len(p), i) for i, p in thinned])
     points = np.concatenate([p for _, p in thinned])
     low, high = points[:, :3].min(0), points[:, :3].max(0)
@@ -116,6 +113,7 @@ def _smaller(video: Path, out: Path) -> None:
 
 def write(
     scene: Scene,
+    store: cosmos.Store,
     videos: Mapping[cosmos.Video, Path],
     findings: Iterable[Mapping],
     out: Path,
@@ -142,10 +140,12 @@ def write(
             asked.setdefault(row["object"], {})[row["weather"]] = kept
     weathers = sorted(video.weather for video in videos)
     with ThreadPoolExecutor(3) as pool:  # the points come over the network while the videos are made
-        clouds = pool.submit(_cloud, scene, ids, every)
+        measured = pool.submit(_sweeps, scene, every)
         list(pool.map(lambda v: _smaller(videos[v], out / f"{v.weather}.mp4"), videos))
-        cloud, points, free = clouds.result()
+        sweeps = measured.result()
+    cloud, points, free = _cloud(scene, ids, sweeps)
     cloud.tofile(out / "points.bin")
+    plan = chart.write(scene, store, [chart.still(sweep, scene) for sweep in sweeps], out)
     objects = [
         {
             "id": key,
@@ -158,6 +158,6 @@ def write(
         for key in ids
     ]
     stage = {"clip": scene.clip, "chunk": scene.chunk, "frames": FRAMES, "rate": RATE, "size": [WIDTH, HEIGHT]}
-    stage |= {"weathers": weathers, "lens": table(scene.lens), "points": points, "objects": objects}
+    stage |= {"weathers": weathers, "lens": table(scene.lens), "points": points, "map": plan, "objects": objects}
     (out / "stage.json").write_text(json.dumps(stage))
     return ids

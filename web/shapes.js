@@ -49,6 +49,22 @@ export function rider([long, , h], far) {
   return limbs;
 }
 
+// Slices of a vehicle from its front to its back: how far along it is, half its width, its floor, the lower edge of its windows, its top and half the width of that.
+const SLICES = {
+  car: [[.5, .34, .2, .36, .4, .3], [.485, .42, .13, .44, .48, .37], [.44, .475, .11, .53, .57, .42], [.36, .495, .1, .58, .62, .435], [.235, .5, .1, .61, .655, .43], [.07, .5, .1, .63, .955, .365], [-.03, .5, .1, .64, 1, .37], [-.24, .5, .1, .65, .985, .365], [-.4, .495, .1, .66, .74, .4], [-.465, .475, .12, .64, .68, .4], [-.495, .42, .17, .55, .59, .37], [-.5, .36, .24, .42, .46, .33]],
+  box: [[.5, .44, .1, .5, .9, .42], [.49, .485, .08, .52, .965, .465], [.45, .5, .06, .53, 1, .485], [-.47, .5, .06, .53, 1, .485], [-.492, .49, .08, .52, .97, .47], [-.5, .45, .1, .5, .92, .43]],
+};
+/** A car, or a truck or bus as a `box`, as triangles from -.5 to .5 that stand on 0: seven numbers a corner, its place, the way out, and whether it is glass. */
+export function body(kind) {
+  const slices = SLICES[kind].map(([x, wide, low, belt, top, roof]) => { const half = [[wide*.92, low], [wide, low + (belt - low)*.3], [wide, belt - (belt - low)*.16], [wide*.985, belt], [roof + (wide - roof)*.12, top - (top - belt)*.13], [roof*.9, top], [roof*.45, top + .012]]; return [...half.map(([y, z]) => [x, -y, z]), ...half.toReversed().map(([y, z]) => [x, y, z])]; });
+  const cabin = i => slices[i][5][2] - slices[i][3][2] > .2, faces = [], around = slices[0].length, last = slices.length - 1, glass = (i, j) => kind === 'car' ? (j === 3 || j === 9 ? cabin(i) || cabin(i + 1) : j > 3 && j < 9 && cabin(i) !== cabin(i + 1)) : i < 2 && j > 2 && j < 10;
+  for (let i = 0; i < last; i++) for (let j = 0; j < around - 1; j++) faces.push([[[i, j], [i, j + 1], [i + 1, j]], glass(i, j)], [[[i + 1, j], [i, j + 1], [i + 1, j + 1]], glass(i, j)]);
+  for (const i of [0, last]) for (let j = 1; j < around - 1; j++) faces.push([i ? [[i, 0], [i, j], [i, j + 1]] : [[i, 0], [i, j + 1], [i, j]], false]);
+  const out = new Map(), way = ([a, b, c]) => { const [u, v] = [b, c].map(p => p.map((x, k) => x - a[k])); return [u[1]*v[2] - u[2]*v[1], u[2]*v[0] - u[0]*v[2], u[0]*v[1] - u[1]*v[0]]; };
+  for (const [ends] of faces) { const n = way(ends.map(([i, j]) => slices[i][j])); for (const e of ends) out.set(String(e), (out.get(String(e)) ?? [0, 0, 0]).map((v, k) => v + n[k])); }
+  return faces.flatMap(([ends, clear]) => ends.flatMap(([i, j]) => { const n = out.get(String([i, j])), long = Math.hypot(...n) || 1; return [...slices[i][j], ...n.map(v => v/long), +clear]; }));
+}
+
 /** The same lens as in the shaders, for what is drawn over the video. */
 export class Lens {
   constructor(lens, size) { Object.assign(this, lens); this.size = size; }
