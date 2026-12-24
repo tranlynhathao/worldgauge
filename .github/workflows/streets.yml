@@ -5,10 +5,12 @@ on:
   workflow_dispatch:
     inputs:
       steps: { description: How long to fit each street, default: "800" }
+      streets: { description: 'Which ones, such as ["avenue-Sunny", "crowd-Night"], or all', default: "" }
+      keep: { description: Whether the viewer gets them, type: boolean, default: true }
 
 permissions: { contents: read }
 
-concurrency: { group: streets, cancel-in-progress: true }
+concurrency: { group: "streets-${{ github.ref }}", cancel-in-progress: true }
 
 env:
   CODE: 20a36788e437148951678f644e2fbc5ef70f35ae
@@ -24,27 +26,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: read
-        run: echo "streets=$(jq -c . web/streets.json)" >> "$GITHUB_OUTPUT"
+        env: { CHOSEN: "${{ inputs.streets }}" }
+        run: |
+          all=$(jq -c '[.[].name + "-" + ("Foggy", "Golden_hour", "Morning", "Night", "Rainy", "Snowy", "Sunny")]' web/streets.json)
+          echo "streets=${CHOSEN:-$all}" >> "$GITHUB_OUTPUT"
 
   rebuild:
     needs: list
-    name: ${{ matrix.street.name }}, ${{ matrix.weather }}
+    name: ${{ matrix.street }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        street: ${{ fromJSON(needs.list.outputs.streets) }}
-        weather: [Foggy, Golden_hour, Morning, Night, Rainy, Snowy, Sunny]
-    env:
-      NAME: ${{ matrix.street.name }}-${{ matrix.weather }}
-      VIDEO: --sample measurements/${{ matrix.street.set }}/sample.csv.gz --clip ${{ matrix.street.clip }} --chunk ${{ matrix.street.chunk }} --weather ${{ matrix.weather }}
-      STEPS: ${{ inputs.steps || 800 }}
+      matrix: { street: "${{ fromJSON(needs.list.outputs.streets) }}" }
+    env: { NAME: "${{ matrix.street }}", STEPS: "${{ inputs.steps || 800 }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked --no-dev
       - run: uv pip install --torch-backend cpu torch==2.9.1 transformers==4.57.6 scipy==1.16.3
+      - run: |
+          jq -r --arg name "${NAME%-*}" --arg weather "${NAME##*-}" '.[] | select(.name == $name) | "VIDEO=--sample measurements/\(.set)/sample.csv.gz --clip \(.clip) --chunk \(.chunk) --weather \($weather)"' web/streets.json >> "$GITHUB_ENV"
       - run: uv run --no-sync worldgauge prepare $VIDEO --out given.npz
       - run: |
           git clone -q https://github.com/NVIDIA/instant-nurec && git -C instant-nurec checkout -q "$CODE"
@@ -56,14 +58,14 @@ jobs:
           uv run rebuild/sharpen.py --weights finer.pth --inputs given.npz --out "streets/$NAME.fine"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
-        with: { name: "street-${{ matrix.street.name }}-${{ matrix.weather }}", path: streets, retention-days: 7 }
+        with: { name: "street-${{ matrix.street }}", path: streets, retention-days: 7 }
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
-        with: { name: "look-${{ matrix.street.name }}-${{ matrix.weather }}", path: look, retention-days: 7 }
+        with: { name: "look-${{ matrix.street }}", path: look, retention-days: 7 }
 
   keep:
     needs: rebuild
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.keep
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions: { contents: write, actions: write }
