@@ -1,53 +1,30 @@
-# Has a segmentation model look at the videos too, on many machines at once: those of the viewer's streets, or all of
-# a folder in `measurements`. With `paste` it and the detector look for people who were pasted where somebody is
-# missing, which takes that folder's `found.jsonl.gz` and `confirmed.jsonl.gz`.
+# Trial: builds every street from what was kept of the network, and draws it.
 name: Overlap
 
 on:
   workflow_dispatch:
     inputs:
-      what: { required: true, type: choice, options: [segment, paste], default: segment }
-      set: { required: true, default: streets }
-      parts: { required: true, default: "20" }
-      options: { required: true, default: "--every 2" }
+      streets: { description: Which ones, required: true }
+      run: { description: The run that kept the output of the network, required: true }
+      steps: { description: Steps of the fit, default: "0" }
 
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs: { parts: "${{ steps.plan.outputs.parts }}" }
-    steps:
-      - uses: actions/checkout@v7
-      - id: plan
-        env: { SET: "${{ inputs.set }}", PARTS: "${{ inputs.parts }}" }
-        run: |
-          if [ "$SET" = streets ]; then
-            parts=$(jq -c '[.[] as $s | "Foggy", "Golden_hour", "Morning", "Night", "Rainy", "Snowy", "Sunny" | {name: "\($s.name)-\(.)", which: "--sample measurements/\($s.set)/sample.csv.gz --clip \($s.clip) --chunk \($s.chunk) --weather \(.)"}]' web/streets.json)
-          else
-            parts=$(jq -nc --arg set "$SET" --argjson of "$PARTS" '[range(1; $of + 1) | {name: "\($set)-\(.)", which: "--sample measurements/\($set)/sample.csv.gz --part \(.)/\($of)"}]')
-          fi
-          echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
   look:
-    needs: plan
+    name: Look ${{ matrix.street }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 24
-      matrix: { part: "${{ fromJSON(needs.plan.outputs.parts) }}" }
+      matrix: { street: "${{ fromJSON(inputs.streets) }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked --no-dev
-      - run: uv pip install --torch-backend cpu torch==2.9.1 transformers==4.57.6 scipy==1.16.3
-      - if: inputs.what == 'segment'
-        env: { WHICH: "${{ matrix.part.which }}", OPTIONS: "${{ inputs.options }}" }
-        run: uv run --no-sync worldgauge segment $WHICH $OPTIONS --out out
-      - if: inputs.what == 'paste'
-        env: { WHICH: "${{ matrix.part.which }}", OPTIONS: "${{ inputs.options }}", FROM: "measurements/${{ inputs.set }}" }
-        run: |
-          curl -sSfL -o model.onnx https://huggingface.co/onnx-community/dfine_x_obj2coco-ONNX/resolve/main/onnx/model.onnx
-          uv run --no-sync worldgauge paste $WHICH $OPTIONS --found $FROM/found.jsonl.gz --confirmed $FROM/confirmed.jsonl.gz --cutouts measurements/cutouts.png --model model.onnx --out "out/${{ matrix.part.name }}.jsonl"
+      - run: uv pip install scipy==1.16.3
+      - uses: actions/download-artifact@v7
+        with: { name: "given-${{ matrix.street }}", path: given, run-id: "${{ inputs.run }}", github-token: "${{ github.token }}" }
+      - run: uv run --no-sync python trial/look.py "${{ matrix.street }}" given look ${{ inputs.steps }}
       - uses: actions/upload-artifact@v7
-        with: { name: "${{ inputs.what }}-${{ matrix.part.name }}", path: out }
+        with: { name: "look-${{ matrix.street }}", path: look, retention-days: 7 }

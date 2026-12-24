@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from worldgauge import cosmos, lidar
+from worldgauge import cosmos
 from worldgauge.scene import FRAMES, Scene
 
 KINDS = ("lane", "crossing", "white", "yellow", "kerb", "stop", "pole", "sign", "stop sign", "light")
@@ -30,7 +30,6 @@ FINE = 14  # pixels of the road to a metre
 SPACING = 0.16  # metres between the points
 _CORNER = np.dtype([("place", "<u2", 3), ("kind", "u1"), ("high", "u1")])
 _FLOOR = 0.35  # what is lower is the ground
-_CAR = np.array([[-4.6, 2.9], [-1.35, 1.35]])  # the car that measured, ahead of its camera and to its right
 
 Triangles = np.ndarray  # n x 3 x 3
 
@@ -228,21 +227,6 @@ MAP = (
 # ------------------------------------------------------------ what the LiDAR measured
 
 
-def still(sweep: lidar.Sweep, scene: Scene) -> np.ndarray:
-    """The points of a sweep that lie on nothing that moves: x, y, z, how bright, and how far away."""
-    frame, points = sweep.label - FRAMES * scene.chunk, sweep.points
-    keep = np.ones(len(points), bool)
-    for thing in scene.objects(frame):
-        near = np.flatnonzero(np.abs(points - thing.pose[:3, 3]).max(1) < thing.size.max())
-        local = (points[near] - thing.pose[:3, 3]) @ thing.pose[:3, :3]
-        keep[near[(np.abs(local) < thing.size / 2 + 0.25).all(1)]] = False
-    camera = scene.camera_pose(frame)
-    ahead, right = ((points[:, :2] - camera[:2, 3]) @ camera[:2, k] for k in (2, 0))
-    keep &= ~((ahead > _CAR[0, 0]) & (ahead < _CAR[0, 1]) & (np.abs(right) < _CAR[1, 1]))
-    away = np.linalg.norm(points - sweep.origin, axis=1)
-    return np.c_[points, sweep.bright, away][keep]
-
-
 def lasting(
     points: np.ndarray, sweep: np.ndarray, way: np.ndarray, side: float = 0.4, least: int = 3
 ) -> np.ndarray:
@@ -316,7 +300,8 @@ def road(points: np.ndarray, low: np.ndarray, shape: tuple[int, int]) -> np.ndar
 
 
 def write(scene: Scene, store: cosmos.Store, sweeps: Iterable[np.ndarray], out: Path) -> dict:
-    """The files of the chart, and what the viewer has to know of them. The sweeps are the output of `still`."""
+    """The files of the chart, and what the viewer has to know of them. The sweeps are the output of
+    `lidar.still`."""
     from PIL import Image
 
     way = np.array([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
