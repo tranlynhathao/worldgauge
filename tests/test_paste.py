@@ -150,3 +150,17 @@ def test_nobody_is_missing_where_others_are_overlooked_too():
     assert Finding("a", "Person", [look] * 20).state == "missing"
     assert Finding("a", "Person", [look] * 20, (6, 8)).state == "missing"
     assert Finding("a", "Person", [look] * 20, (5, 8)).state == "unclear"
+
+
+def test_what_is_drawn_over_a_frame_leaves_the_rest_alone():
+    layer = np.zeros((HEIGHT, WIDTH, 4), np.uint8)
+    layer[300:400, 600:640] = 0, 0, 255, 255
+    layer[300:400, 700:740] = 0, 0, 255, 51
+    frame, new = street(), paste.over(street(), layer)
+    assert (new[320:380, 610:630] == (0, 0, 255)).all()
+    assert (new[320:380, 710:730] == np.rint(0.8 * frame[320:380, 710:730] + 0.2 * np.array([0, 0, 255]))).all()
+    changed = np.argwhere((new != frame).any(-1))
+    assert (changed.min(0) >= (298, 598)).all() and (changed.max(0) <= (401, 741)).all()
+    edge = new[350, 598:602, 2].astype(int)  # as soft as a video
+    assert (np.diff(edge) > 0).any() and frame[350, 600, 2] < edge[2] < 255
+    assert paste.over(frame, np.zeros_like(layer)) is frame

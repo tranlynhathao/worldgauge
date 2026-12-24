@@ -1,26 +1,44 @@
 // Those whom a video leaves out, as people with clothes who walk, stand or ride a bicycle.
 // `rebuild/people.py` packs them out of the Microsoft Rocketbox library: their shape, and their bones in every frame.
 
+// Where a place is in the picture: as a straight camera sees it, or bent by the lens of the one that filmed the video.
+const SEEN = `uniform mat3 turn; uniform vec3 eye, skew; uniform vec2 screen, deep, centre, cropped, size; uniform float focal, scale, most; uniform bool bent; uniform sampler2D bend; out vec3 seen;
+vec4 project(vec3 place) {
+  seen = turn*(place - eye); vec4 at = vec4(seen.xy*focal/screen*2., deep.x*seen.z - deep.y, seen.z); if (!bent) return at;
+  float side = length(seen.xy), last = float(textureSize(bend, 0).x - 1), k = atan(side, seen.z)/most*last; if (seen.z < .1 || k >= last) return vec4(9, 9, 9, 1);
+  vec2 r = seen.xy*vec2(1, -1)/max(side, 1e-6)*mix(texelFetch(bend, ivec2(int(k), 0), 0).r, texelFetch(bend, ivec2(int(k) + 1, 0), 0).r, fract(k));
+  return vec4((((centre + vec2(skew.x*r.x + skew.y*r.y, skew.z*r.x + r.y))*scale - cropped)/size*2. - 1.)*vec2(1, -1)*seen.z, at.zw);
+}`;
 // Every corner moves with up to four bones, whose rows of three by four numbers already hold where the person stands.
 const VERTEX = `#version 300 es
-precision highp float; precision highp int; layout(location=0) in vec3 corner; layout(location=1) in vec3 way; layout(location=2) in vec2 spot; layout(location=3) in uvec4 bones; layout(location=4) in vec4 much;
-uniform vec4 pose[66]; uniform mat3 turn; uniform vec3 eye, sun; uniform vec2 screen, deep; uniform float focal, ground; uniform bool shade; out vec3 place, facing; out vec2 on;
+precision highp float; precision highp int; precision highp sampler2D; layout(location=0) in vec3 corner; layout(location=1) in vec3 way; layout(location=2) in vec2 spot; layout(location=3) in uvec4 bones; layout(location=4) in vec4 much;
+uniform vec4 pose[66]; uniform vec3 sun; uniform float ground; uniform bool shade; out vec3 place, facing; out vec2 on; ${SEEN}
 void main() {
   vec4 p = vec4(corner*3.2767, 1), a = vec4(0), b = vec4(0), c = vec4(0); for (int i = 0; i < 4; i++) { int k = int(bones[i])*3; a += much[i]*pose[k]; b += much[i]*pose[k + 1]; c += much[i]*pose[k + 2]; }
   place = vec3(dot(a, p), dot(b, p), dot(c, p)); facing = vec3(dot(a.xyz, way), dot(b.xyz, way), dot(c.xyz, way)); on = spot;
   if (shade) { float high = max(place.z - ground, 0.); place = vec3(place.xy - sun.xy/sun.z*high, ground + .012); }   // laid on the road, away from the light
-  vec3 q = turn*(place - eye); gl_Position = vec4(q.xy*focal/screen*2., deep.x*q.z - deep.y, q.z);
+  gl_Position = project(place);
 }`;
-const HIDDEN = `uniform sampler2D where; uniform vec2 screen, jitter; uniform float focal, slack;
+const HIDDEN = `in vec3 seen, place; uniform sampler2D where; uniform vec3 eye; uniform vec2 screen, jitter; uniform float focal, slack, ground; uniform int own; uniform uint before[8], behind[8];
+vec2 here() { return .5 + seen.xy/seen.z*focal/screen; }
+bool among(uint some[8], int thing) { return thing < 256 && (some[thing >> 5] >> uint(thing & 31) & 1u) == 1u; }
 // How much of what is here the street hides: all of it where something stands more than the slack in front. Far away its
-// distances are rougher. Most of what lies within some centimetres of here decides, as single places float in the air.
+// distances are rougher, but the labels tell who stands before this person and who behind, and that the feet are on the
+// ground, however high the video may paint it. Most of what lies within some centimetres of here decides, as single places
+// float in the air.
 float hidden() {
-  float sum = 0., away = 1./gl_FragCoord.w, least = slack + .06*away; vec2 uv = gl_FragCoord.xy/screen + jitter/2., wide = max(1.5/vec2(textureSize(where, 0)), .09*focal/away/screen);
-  for (int i = 0; i < 12; i++) { vec4 t = textureLod(where, uv + wide*sqrt((float(i) + .5)/12.)*vec2(cos(float(i)*2.4), sin(float(i)*2.4)), 0.); sum += t.w > .5 ? smoothstep(0., .25*least, away - least - t.w/max(t.x, 1e-4)) : 0.; }
+  float sum = 0., away = seen.z; vec2 uv = here() + jitter/2., wide = max(1.5/vec2(textureSize(where, 0)), .09*focal/away/screen);
+  for (int i = 0; i < 12; i++) {
+    vec4 t = textureLod(where, uv + wide*sqrt((float(i) + .5)/12.)*vec2(cos(float(i)*2.4), sin(float(i)*2.4)), 0.); if (t.w < .5) continue;
+    float still = t.y/t.w, d = t.w/max(t.x, 1e-4), least = slack + .06*away; int thing = still > .5 ? 0 : int(abs(t.z/t.w)/(1. - still) + .5);
+    if (thing > 0) { if (thing == own || among(behind, thing)) continue; if (among(before, thing)) { sum += 1.; continue; } least = .35*slack; }
+    else if (eye.z + (place.z - eye.z)*d/away < ground + .35 + .02*away) continue;
+    sum += smoothstep(0., .25*least, away - least - d);
+  }
   return smoothstep(.35, .65, sum/12.);
 }`;
 const PERSON = [VERTEX, `#version 300 es
-precision highp float; precision highp sampler2D; in vec3 place, facing; in vec2 on; uniform vec3 eye, sun; uniform vec2 heading; uniform float day, missing, much, bright, warm, haze; uniform bool shade; uniform sampler2D clothes, around, picture; out vec4 o; ${HIDDEN}
+precision highp float; precision highp sampler2D; in vec3 facing; in vec2 on; uniform vec3 sun; uniform vec2 heading; uniform float day, missing, much, bright, warm, haze; uniform bool shade; uniform sampler2D clothes, around, picture; out vec4 o; ${HIDDEN}
 // The street around, blurred. What lies behind the car was never filmed, so what is ahead stands in for it.
 vec3 lit(vec3 d, float blur) { vec2 side = vec2(-heading.y, heading.x); d.xy = heading*abs(dot(d.xy, heading)) + side*dot(d.xy, side); vec3 c = textureLod(around, vec2(atan(d.y, d.x)/6.2831853, acos(clamp(d.z, -1., 1.))/3.1415927), blur).rgb; return c*c; }
 void main() {
@@ -31,17 +49,19 @@ void main() {
   vec3 sky = lit(normalize(vec3(n.xy, abs(n.z) + .6)), 6.)/day, side = lit(n, 6.5)/day, light = mix(side*.8, sky*1.25 + .04, up*up);
   float mean = dot(light, vec3(.3, .6, .1)); light = mix(vec3(mean), light, .55)*(.5 + .5*up) + key*key*warm*vec3(1.25, 1.12, .95);
   float rim = pow(1. - abs(dot(n, v)), 3.); vec3 seen = cloth*light*bright + rim*sky*.07*bright;
-  seen = sqrt(seen/(1. + .28*seen)); if (haze > 0.) seen = mix(textureLod(picture, gl_FragCoord.xy/screen, log2(screen.y/30.)).rgb, seen, exp(-haze*distance(place, eye)));   // in the air the light of the place behind them
+  seen = sqrt(seen/(1. + .28*seen)); if (haze > 0.) seen = mix(textureLod(picture, here(), log2(screen.y/30.)).rgb, seen, exp(-haze*distance(place, eye)));   // in the air the light of the place behind them
   if (missing > 0.) { float grey = dot(seen, vec3(.3, .6, .1)); seen = mix(seen, vec3(1., .2, .15)*(.25 + .95*grey), .34*missing); seen += missing*(.18 + .82*smoothstep(.0, .5, rim))*rim*vec3(1., .16, .1); }
   a *= 1. - gone*mix(1., .72, missing); o = vec4(min(seen, 1.)*a, a);
 }`];
 // Where the feet are, the road gets less of the sky.
 const FOOT = [`#version 300 es
-precision highp float; uniform mat3 turn; uniform vec3 eye, at; uniform vec2 screen, deep, sole; uniform float focal, wide; out vec2 to;
-void main() { to = vec2(gl_VertexID & 1, gl_VertexID >> 1)*2. - 1.; vec3 place = at + vec3(sole*to.x + vec2(-sole.y, sole.x)*to.y*wide, 0), q = turn*(place - eye); gl_Position = vec4(q.xy*focal/screen*2., deep.x*q.z - deep.y, q.z); }`, `#version 300 es
+precision highp float; precision highp sampler2D; uniform vec3 at; uniform vec2 sole; uniform float wide; out vec2 to; out vec3 place; ${SEEN}
+void main() { to = vec2(gl_VertexID & 1, gl_VertexID >> 1)*2. - 1.; place = at + vec3(sole*to.x + vec2(-sole.y, sole.x)*to.y*wide, 0); gl_Position = project(place); }`, `#version 300 es
 precision highp float; precision highp sampler2D; in vec2 to; uniform float much; out vec4 o; ${HIDDEN}
 void main() { float far = 1. - min(dot(to, to), 1.); o = vec4(0, 0, 0, much*far*far*(1. - hidden())); }`];
 
+/** Numbers below 256 as bits. */
+const bits = some => some.reduce((all, i) => { if (i < 256) all[i >> 5] |= 1 << (i & 31); return all; }, new Uint32Array(8));
 const turnOf = ([x, y, z, w]) => [1 - 2*(y*y + z*z), 2*(x*y - w*z), 2*(x*z + w*y), 2*(x*y + w*z), 1 - 2*(x*x + z*z), 2*(y*z - w*x), 2*(x*z - w*y), 2*(y*z + w*x), 1 - 2*(x*x + y*y)];
 /** Two moves after each other, each three rows of four numbers. */
 const after = (a, b) => [0, 4, 8].flatMap(r => [0, 1, 2, 3].map(c => a[r]*b[c] + a[r + 1]*b[c + 4] + a[r + 2]*b[c + 8] + (c === 3 ? a[r + 3] : 0)));
@@ -112,9 +132,10 @@ export class People {
    * Somebody to draw: `who` of the grown-ups, or the child if they are small. Their feet are at `at`, they go `way` at
    * `speed` and are as tall as `high`. They have made `step` strides of so many metres, and stand when they are slow;
    * `rides` puts them on a bicycle that has gone `far`. `missing` from 0 to 1 is how red they are, and what stands less
-   * than the `slack` in front of them does not hide them.
+   * than the `slack` in front of them does not hide them, nor does what was taken for them, which is the thing `own`. Of the
+   * things `before` and `behind` them it is known.
    */
-  put({ who, at: [x, y, z], way: [c, s], high, far, step, stride, speed, rides = false, time = 0, missing = 1, slack = .35 }) {
+  put({ who, at: [x, y, z], way: [c, s], high, far, step, stride, speed, rides = false, time = 0, missing = 1, slack = .35, own = -1, before = [], behind = [] }) {
     const { clips, parents, bicycle, people } = this.about, grown = people.filter(p => !p.child).length, thing = this.shapes[high < 1.42 && !rides ? people.length - 1 : who%grown], sex = thing.sex, parts = [];
     const clip = name => clips[`${sex} ${name}`], stand = size => [c*size, -s*size, 0, x, s*size, c*size, 0, y, 0, 0, size, z];
     let turns, size;
@@ -134,7 +155,7 @@ export class People {
       const [heel, toe] = ['Foot', 'Toe0'].map(b => after(to, all[this.about.bones.indexOf(`${side} ${b}`)])), middle = [3, 7].map(k => heel[k]*.45 + toe[k]*.55), way = [toe[3] - heel[3], toe[7] - heel[7]], n = Math.hypot(...way) || 1;
       return { at: [...middle, z], long: way.map(v => v/n*.21*size), high: Math.max(0, toe[11] - z) };
     });
-    this.list.push({ parts: parts.map(p => ({ ...p, pose: new Float32Array(p.moves.flat()) })), feet, at: [x, y, z], ground: z, size, missing, slack });
+    this.list.push({ parts: parts.map(p => ({ ...p, pose: new Float32Array(p.moves.flat()) })), feet, at: [x, y, z], ground: z, size, missing, hides: { ground: ['1f', z], slack: ['1f', slack], own: ['1i', own], 'before[0]': ['1uiv', bits(before)], 'behind[0]': ['1uiv', bits(behind)] } });
   }
 
   /** Where the light of a street comes from and how bright its sky is, read once from a small copy of the map of what is around. */
@@ -148,15 +169,15 @@ export class People {
     const flat = Math.hypot(sum[0], sum[1]) || 1, tilt = Math.min(1.15, Math.max(.45, Math.atan2(flat, sum[2])));   // never from so low that a shadow has no end
     return street.sky = { day: Math.max(.01, day/share), sun: [sum[0]/flat*Math.sin(tilt), sum[1]/flat*Math.sin(tilt), Math.cos(tilt)] };
   }
-  /** Draws those who were put, with their shade. `warm` is how hard the light comes from one side, `bright` how much there is of it all, `haze` what the air takes a metre, for which it needs the `picture` without them, with its smaller sizes. */
-  draw(camera, street, where, picture, { warm = 0, bright = 1, haze = 0, heading = [1, 0] } = {}) {
-    const { scene, list } = this, gl = scene.gl, all = list.filter(p => p.parts.every(q => q.thing.mesh)); if (!all.length) return; const { day, sun } = this.light(street);
+  /** Draws those who were put, with their shade. `warm` is how hard the light comes from one side, `bright` how much there is of it all, `haze` what the air takes a metre, for which it needs the `picture` without them, with its smaller sizes. They are `bent` for a picture of the video, seen through its lens. */
+  draw(camera, street, where, picture, { warm = 0, bright = 1, haze = 0, heading = [1, 0], bent = false } = {}) {
+    const { scene, list } = this, gl = scene.gl, all = list.filter(p => p.parts.every(q => q.thing.mesh)); if (!all.length) return; const { day, sun } = this.light(street), bend = scene.bend ?? scene.nothing, through = { ...scene.film, bent: ['1i', +bent] };
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-    for (const { feet, slack } of all) for (const { at, long, high, wide = .55 } of feet) { scene.use('FOOT', camera, { where }, { slack: ['1f', slack], at: ['3fv', [at[0], at[1], at[2] + .01]], sole: ['2fv', long], wide: ['1f', wide], much: ['1f', .62*Math.max(.25, 1 - high/.16)] }); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    for (const { feet, hides } of all) for (const { at, long, high, wide = .55 } of feet) { scene.use('FOOT', camera, { where, bend }, { ...through, ...hides, at: ['3fv', [at[0], at[1], at[2] + .01]], sole: ['2fv', long], wide: ['1f', wide], much: ['1f', .62*Math.max(.25, 1 - high/.16)] }); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
     gl.depthMask(true); gl.disable(gl.BLEND);
-    const draw = ({ parts, ground, missing, slack }, shade) => {
+    const draw = ({ parts, hides, missing }, shade) => {
       for (const { thing, pose } of parts) {
-        gl.bindVertexArray(thing.mesh.array); scene.use('PERSON', camera, { clothes: thing.clothes, around: street.around, picture, where }, { 'pose[0]': ['4fv', pose], ground: ['1f', ground], slack: ['1f', slack], shade: ['1i', +shade], sun: ['3fv', sun], much: ['1f', .55*Math.min(1, warm)], missing: ['1f', missing], bright: ['1f', bright], warm: ['1f', warm], haze: ['1f', haze*(1 - .6*missing)], day: ['1f', day], heading: ['2fv', heading] });
+        gl.bindVertexArray(thing.mesh.array); scene.use('PERSON', camera, { clothes: thing.clothes, around: street.around, picture, where, bend }, { ...through, 'pose[0]': ['4fv', pose], ...hides, shade: ['1i', +shade], sun: ['3fv', sun], much: ['1f', .55*Math.min(1, warm)], missing: ['1f', missing], bright: ['1f', bright], warm: ['1f', warm], haze: ['1f', haze*(1 - .6*missing)], day: ['1f', day], heading: ['2fv', heading] });
         gl.drawElements(gl.TRIANGLES, thing.mesh.count, gl.UNSIGNED_SHORT, 0);
       }
     };

@@ -88,12 +88,13 @@ def _poses(scene: Scene, ids: list[str]) -> np.ndarray:
     return poses
 
 
-def film(pictures: Iterable, out: Path) -> None:
-    """A small video of pictures or of another video's frames, with a full one every half second to jump to."""
+def film(pictures: Iterable, out: Path, *, quality: int = 25) -> None:
+    """A video of pictures or of another video's frames, with a full one every half second to jump to. It is small,
+    unless a lower number asks for a better one."""
     import av
 
     with av.open(str(out), "w", options={"movflags": "+faststart"}) as new:
-        options = {"crf": "25", "preset": "medium", "bf": "0"}
+        options = {"crf": str(quality), "preset": "medium", "bf": "0"}
         stream = new.add_stream("libx264", rate=RATE, width=WIDTH, height=HEIGHT, options=options)
         stream.codec_context.pix_fmt, stream.codec_context.gop_size = "yuv420p", RATE // 2
         for i, picture in enumerate(pictures):

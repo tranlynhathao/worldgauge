@@ -520,6 +520,18 @@ def _frames(args: argparse.Namespace) -> None:
         Image.fromarray(picture).save(args.out / f"{frame:03}.png")
 
 
+def _complete(args: argparse.Namespace) -> None:
+    from PIL import Image
+
+    store = cosmos.Store(args.data)
+    [path] = _videos(args, store).values()
+    new = args.out / "video" / path.name
+    new.parent.mkdir(parents=True, exist_ok=True)
+    layers = (np.asarray(Image.open(args.people / f"{frame:03}.png").convert("RGBA")) for frame in range(FRAMES))
+    old = (picture for _, picture in detect.frames(path, range(FRAMES)))
+    stage.film(map(paste.over, old, layers), new, quality=14)
+
+
 def _rebuild(args: argparse.Namespace) -> None:
     """The fit does not see every tenth frame. Those tell how well it went."""
     from PIL import Image
@@ -780,7 +792,10 @@ def main() -> None:
         "frames", help="write every frame of one video, and how to see it without the lens"
     )
     above = commands.add_parser("road", help="lay the frames on the road, as one sharp picture from above")
-    for command in (given, again, every, above):
+    whole = commands.add_parser(
+        "complete", help="write one video with those in it whom it leaves out, for a folder like that of --data"
+    )
+    for command in (given, again, every, above, whole):
         command.add_argument("--sample", type=Path, required=True)
         command.add_argument("--clip", required=True, help="the start of its name is enough")
         command.add_argument("--chunk", type=int, choices=(0, 1), required=True)
@@ -799,6 +814,8 @@ def main() -> None:
         "--frames", type=Path, required=True, help="those of `frames`, enlarged by rebuild/repair.py"
     )
     above.set_defaults(run=_road)
+    whole.add_argument("--people", type=Path, required=True, help="those whom rebuild/photograph.mjs drew")
+    whole.set_defaults(run=_complete)
 
     survey = commands.add_parser("survey", help="list the objects to ask about in clips drawn at random")
     survey.add_argument("--index", type=Path, default=Path("index/conditions.csv.gz"))

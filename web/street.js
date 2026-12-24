@@ -600,6 +600,17 @@ export class Scene {
     return { map: [columns, rows], far: btoa(out) };
   }
 
+  /** Those who were put, as the car's camera saw them through its lens, on nothing, at half the size of the canvas and in rows from the bottom. The street has to be drawn from there before, without them. */
+  layer(camera, now, light) {
+    const { gl, drawn } = this, fine = this.smooth(), width = fine.width/2, height = fine.height/2, all = new Uint8Array(width*height*4);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, drawn.shown); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fine.many); gl.viewport(0, 0, fine.width, fine.height); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+    this.people.draw(camera, this.streets.get(now), drawn.where, drawn.shown, { ...light, bent: true }); gl.disable(gl.DEPTH_TEST); this.joined(fine);
+    const small = this.half ??= (() => { const frame = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, frame); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.texture(gl.RGBA8, width, height, gl.RGBA, gl.UNSIGNED_BYTE, null), 0); return frame; })();
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fine.one); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, small); gl.blitFramebuffer(0, 0, fine.width, fine.height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, small); gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, all); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return all;
+  }
+
   /** Draws one street, or while a wave runs from `middle` the old one outside of `radius` and the new one inside. `air` says what is in it: the time, a glow, beams, snow or rain, and whether nothing has moved since the last picture. */
   draw(camera, now, wave = null, look = 'picture', { time = 0, glow = 0, beam = 0, snow = false, rain = false, still = false, light = {} } = {}) {
     const gl = this.gl, { width, height } = this.canvas, board = this.film && this.streets.get(now)?.detail ? this.board() : null;
@@ -636,7 +647,7 @@ export class Scene {
         this.seen = { now, eye: [...camera.eye], focal: camera.focal, turn: [0, 1, 2].flatMap(k => [camera.side[k], camera.up[k], camera.ahead[k]]) };
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, width, height); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, picture); if (glow || hazy) gl.generateMipmap(gl.TEXTURE_2D);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glow || hazy ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); shown = picture;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glow || hazy ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); shown = board.shown = picture;
       this.use('LAST', camera, { picture, where, now: this.now, then: shot?.then ?? this.nothing, shots: shot?.pictures ?? this.none, distances: shot?.distances ?? this.none, inks: this.inks ?? this.nothing }, { look: ['1i', ['picture', 'depth', 'objects'].indexOf(look)],
         lean: ['1i', +lean], coarser: ['1f', lean ? Math.log2(width/board.wide) : 0], film: ['1f', shot?.amount ?? 0], ...shot && { fit: ['2fv', shot.fit], 'layers[0]': ['1fv', shot.layers], 'eyes[0]': ['3fv', shot.eyes], 'turns[0]': ['Matrix3fv', shot.turns] },
         parked: ['1f', +!!this.parked], glow: ['1f', real ? glow : 0], beam: ['1f', real && this.parked ? beam : 0], crisp: ['1f', .17], lamp: ['3fv', this.parked?.at ?? camera.eye], heading: ['2fv', this.parked?.heading ?? [1, 0]] }); whole(); gl.enable(gl.BLEND);

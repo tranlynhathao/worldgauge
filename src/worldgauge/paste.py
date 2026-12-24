@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 TALL = 0.92  # of the outline around the labelled box is the height of who stands in it
 LARGE = 40  # pixels from head to foot, at least, for somebody to be cut out
 SURE, SHOWN = 0.7, 0.25  # how sure the detector is of them, and how much of their box the second model fills
+SOFT = 0.6  # pixels: a video is a little less sharp than what is drawn
 _ACROSS = 1600  # pixels, for the sheet that keeps them
 
 
@@ -39,6 +40,20 @@ def _blurred(picture: np.ndarray, radius: float) -> np.ndarray:
         edge = [(reach, reach) if a == axis else (0, 0) for a in range(picture.ndim)]
         picture = np.lib.stride_tricks.sliding_window_view(np.pad(picture, edge, "edge"), len(bell), axis) @ bell
     return picture
+
+
+def over(frame: np.ndarray, layer: np.ndarray) -> np.ndarray:
+    """A frame with another picture over it, which is as soft as the video then, and shows nothing where its alpha
+    is zero."""
+    down, across = np.nonzero(layer[..., 3])
+    if not len(down):
+        return frame
+    part = tuple(slice(max(0, some.min() - 4), some.max() + 5) for some in (down, across))
+    cover = layer[part][..., 3:].astype(np.float32) / 255
+    drawn = _blurred(np.dstack([layer[part][..., :3] * cover, cover]), SOFT)
+    new = frame.copy()
+    new[part] = np.rint(frame[part] * (1 - drawn[..., 3:]) + drawn[..., :3]).clip(0, 255)
+    return new
 
 
 def _window(box: np.ndarray) -> tuple[slice, slice]:

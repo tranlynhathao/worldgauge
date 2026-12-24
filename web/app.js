@@ -46,7 +46,7 @@ async function start() {
 
   const scene = new Scene($('world')), alone = wanted.has('photograph'), raw = alone || wanted.has('raw'), lens = new Lens(stage.lens, stage.size);
   scene.wheels('car.gz').then(() => { dirty = true; }, () => {});   // without it the street is still there
-  if (!raw) get('people.pack', 'arrayBuffer').then(async bytes => { const people = new People(scene, bytes); await people.ready; scene.people = people; refresh(); }).catch(() => {});   // until then, figures of tubes
+  const dressed = (!raw || wanted.get('photograph') === 'people') && get('people.pack', 'arrayBuffer').then(async bytes => { const people = new People(scene, bytes); await people.ready; scene.people = people; refresh(); }).catch(() => {});   // until then, figures of tubes
   const way = Array.from({ length: 14 }, (_, i) => { const m = pose(0, i*last/13); return [m[3], m[7]]; });
   const rows = new Map(stage.objects.map((o, i) => [o.id, i + 1]));
   const asked = stage.objects.map((o, i) => ({ ...o, row: i + 1, edges: edges(o.size), corners: corners(o.size) })).filter(o => o.asked).sort((a, b) => a.near - b.near);
@@ -232,8 +232,8 @@ async function start() {
       if (lost && !shaped || chosen || state.look === 'objects') for (const [a, b] of o.edges) list.push([put(m, a), put(m, b), lost ? [1, .25, .2, chosen ? 1 : .55] : [...ink, chosen ? 1 : .5], chosen ? 2.5 : 1.2]);
       if (!lost) continue;
       if (alive(o)) {
-        const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]];
-        if (scene.people) scene.people.put({ ...g, who: folk.indexOf(o), at: [m[3], m[7], m[11] - o.size[2]/2], high: Math.min(2, o.size[2]), rides: o.kind === 'Rider', time: state.at/stage.rate, missing: state.red, slack: chosen ? 4 : .35 });
+        const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]], off = n => { const k = pose(n.row); return k ? Math.hypot(k[3] - camera.eye[0], k[7] - camera.eye[1]) : 0; }, away = off(o), others = folk.filter(n => n !== o && off(n)).map(n => [n.row, off(n) < away]);
+        if (scene.people) scene.people.put({ ...g, who: folk.indexOf(o), at: [m[3], m[7], m[11] - o.size[2]/2], high: Math.min(2, o.size[2]), rides: o.kind === 'Rider', time: state.at/stage.rate, missing: state.red, slack: chosen ? 4 : .35, own: o.row, before: others.filter(n => n[1]).map(n => n[0]), behind: others.filter(n => !n[1]).map(n => n[0]) });
         else for (const [a, b, r, s] of o.kind === 'Rider' ? rider(o.size, g.far) : walker(o.size, g.step, g.stride, g.speed)) limbs.push(...put(stand, a), r, ...put(stand, b), s);
       } else if (shaped) { const n = Math.hypot(m[0], m[4]); cars.push({ at: [m[3], m[7], m[11] - o.size[2]/2], heading: [m[0]/n, m[4]/n], grow: [o.size[0]/4.36, o.size[1]/2.05, o.size[2]/1.15] }); }
       if (scene.people && alive(o) && !chosen) continue;   // what the LiDAR measured of them, where that does not cover them
@@ -494,19 +494,28 @@ async function start() {
   // ------------------------------------------------------------ photographs
 
   /** For rebuild/photograph.mjs: the street alone, without the car and all else that the viewer adds, as the camera of a mode sees it when it is turned by `yaw` or follows a road user, or one at `stood` (its place, right, up and ahead). */
-  async function photograph({ at, mode = 'follow', yaw = 0, thing, stood, joined = 16 }) {
+  async function photograph({ at, mode = 'follow', yaw = 0, thing, stood, joined = 16, focal }) {
     const name = state.weather, street = scene.streets.get(name), { height } = scene.canvas; Object.assign(state, { at, mode, yaw, chosen: asked.find(o => o.id === thing) ?? null }); view.aim = null; camera = move(1e3);
-    if (stood) Object.assign(camera, { eye: stood.slice(0, 3), side: stood.slice(3, 6), up: stood.slice(6, 9), ahead: stood.slice(9), near: 0, focal: height/2/Math.tan(.5) });
+    if (stood) Object.assign(camera, { eye: stood.slice(0, 3), side: stood.slice(3, 6), up: stood.slice(6, 9), ahead: stood.slice(9), near: 0, focal: focal ?? height/2/Math.tan(.5) });
     if (!street.sharp) await sharpen(name).catch(() => {}); street.sharp?.fill(1);
     arrange(name); scene.moved(places(at)); scene.seen = null; await new Promise(done => { scene.onorder = done; scene.order([name], camera); });
     for (let i = 0; i < joined; i++) scene.draw(camera, name, null, 'picture', { still: i > 0 });
     return { stood: [...camera.eye, ...camera.side, ...camera.up, ...camera.ahead], picture: scene.canvas.toDataURL('image/png'), ...scene.far(4) };
   }
 
+  /** For the same: only those who are missing, as the camera that filmed frame `at` would have seen them, as a picture of the size of the video that shows nothing else. */
+  async function missing({ at }) {
+    const m = pose(0, at), { width, height } = scene.canvas, n = Math.hypot(m[2], m[6]), half = document.createElement('canvas'), paper = half.getContext('2d'); await dressed; scene.people.list = [];
+    await photograph({ at, stood: [3, 0, 1, 2].flatMap(k => [0, 4, 8].map(i => m[i + k]*(k === 1 ? -1 : 1))), joined: 4, focal: width/3.2 });
+    Object.assign(state, { back: true, red: 0 }); marks(); const all = scene.layer(camera, state.weather, { ...LIGHT[state.weather], heading: [m[2]/n, m[6]/n] }); half.width = width/2; half.height = height/2;
+    const image = paper.createImageData(half.width, half.height); for (let i = 0; i < all.length; i += 4) { const a = all[i + 3], to = (half.height - 1 - (i/4/half.width | 0))*half.width*4 + i%(half.width*4); if (a) { for (let k = 0; k < 3; k++) image.data[to + k] = Math.round(all[i + k]*255/a); image.data[to + 3] = a; } }
+    paper.putImageData(image, 0, 0); return { picture: half.toDataURL('image/png'), count: scene.people.list.length };
+  }
+
   // ------------------------------------------------------------ frame by frame
 
   table(); fit(); const first = wanted.get('weather'); await change(stage.weathers.includes(first) ? first : street.first ?? stage.weathers[0]);
-  if (alone) { globalThis.photograph = photograph; globalThis.looks = asked.map(o => { const frames = Object.values(o.asked).flatMap(a => a.looks.map(([frame]) => frame)); return [o.id, Math.min(...frames), Math.max(...frames)]; }); return; }
+  if (alone) { Object.assign(globalThis, { photograph, missing }); globalThis.looks = asked.map(o => { const frames = Object.values(o.asked).flatMap(a => a.looks.map(([frame]) => frame)); return [o.id, Math.min(...frames), Math.max(...frames)]; }); return; }
   await Promise.race([coming.began, new Promise(done => setTimeout(done, 6000))]);
   if (!calm) {   // what the car filmed, and then the camera draws back, unless somebody has taken over
     let taken = false; for (const event of ['pointerdown', 'keydown', 'wheel', 'click', 'input']) addEventListener(event, () => { taken = true; }, { once: true, capture: true });
