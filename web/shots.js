@@ -1,10 +1,12 @@
-// Repaired pictures of a street, one for every frame, taken from behind the car, and where each was taken from.
-// What the screen shows is put together from the two nearest: every place is looked up where it stood in them.
+// Pictures of a street, one for every frame, and where each was taken from: the frames of the video for somebody in
+// the car, repaired views for somebody behind it. What the screen shows is put together from the two nearest: every
+// place is looked up where it stood in them.
 const AHEAD = 9, FOCAL = .5/Math.tan(.5);   // how many pictures are kept ready; focal length of one that is 1 high
 
 export class Shots {
-  constructor(gl, changed) {
-    this.gl = gl; this.changed = changed; this.shown = 0; this.turn = 0; this.empty();
+  /** `turn` and `away`: from how much, in radians and metres, a camera shows less of the pictures, and from how much none. */
+  constructor(gl, changed, { turn, away }) {
+    this.gl = gl; this.changed = changed; this.most = { turn, away }; this.shown = 0; this.turn = 0; this.empty();
     this.textures = [0, 1].map(() => {
       const texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture);
       for (const [key, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, key, value);
@@ -28,6 +30,13 @@ export class Shots {
     createImageBitmap(this.parts[k], { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).then(map => {
       if (mine !== this.turn) return map.close(); this.asked.delete(k); this.ready.set(k, map); this.changed();
     }, () => {});   // one that cannot be read stays asked for, and is not asked for again
+  }
+
+  /** How much of the pictures to show to a camera, from 0 to 1. */
+  fits({ stood: [a, b], part }, camera) {
+    const less = (v, [from, to]) => { const t = Math.min(1, Math.max(0, (v - from)/(to - from))); return 1 - t*t*(3 - 2*t); };
+    const turned = Math.acos(Math.min(1, camera.ahead.reduce((sum, v, i) => sum + v*a.ahead[i], 0))), moved = Math.hypot(...camera.eye.map((v, i) => v - a.eye[i] - (b.eye[i] - a.eye[i])*part));
+    return less(turned, this.most.turn)*less(moved, this.most.away);
   }
 
   /** The two pictures around a time, or none while they are not there yet. */

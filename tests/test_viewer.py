@@ -1,8 +1,10 @@
 """The viewer's own shapes, in JavaScript: its copy of the lens against the camera, and its figures."""
 
+import base64
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -26,10 +28,22 @@ const walk = [...Array(60).keys()].map(i => walker(size, i/60, stride, 1.2));
 const ride = [...Array(9).keys()].map(i => rider([1.8, .6, 1.7], i/5));
 console.log(JSON.stringify({ walk, ride, stand: walker(size, .3, .7, 0) }));
 """
+FILM = """
+import { readFileSync } from 'node:fs';
+const { Shots } = await import(process.argv[1]), gl = new Proxy({}, { get: () => () => ({}) });
+const shots = new Shots(gl, () => {}, { turn: [.1, .4], away: [2, 7] });
+await shots.load('noon', 'data:application/octet-stream;base64,' + readFileSync(0, 'utf8'));
+const { fit, stood, parts } = shots;
+const camera = (x, turn) => ({ eye: [x, 2, 3], ahead: [Math.cos(turn), Math.sin(turn), 0] });
+const cameras = [[1.5, 0], [6, 0], [9, 0], [1.5, .2], [1.5, .5]];
+const shown = cameras.map(c => shots.fits({ stood, part: .5 }, camera(...c)));
+const eyes = stood.map(s => [...s.eye]), sizes = parts.map(p => p.size);
+console.log(JSON.stringify({ fit, eyes, turn: [...stood[0].turn], sizes, shown }));
+"""
 
 
-def said(script: str, given: str = "") -> object:
-    command = ["node", "--input-type=module", "-e", script, VIEW.as_uri()]
+def said(script: str, given: str = "", view: Path = VIEW) -> object:
+    command = ["node", "--input-type=module", "-e", script, view.as_uri()]
     return json.loads(subprocess.run(command, input=given, capture_output=True, text=True, check=True).stdout)
 
 
@@ -65,3 +79,25 @@ def test_a_foot_on_the_ground_stays_where_it_is():
         run = np.flatnonzero(down & np.roll(down, -1))[:-1]
         slip = np.abs(feet[(run + 1) % 60, side, 0] - feet[run, side, 0])
         assert np.median(slip) < 0.2 * 1.1 / 60
+
+
+def test_the_viewer_reads_a_film_and_knows_who_it_is_for(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.syspath_prepend(VIEW.parents[1] / "rebuild")
+    monkeypatch.delitem(sys.modules, "film", raising=False)
+    import film
+
+    axes = [[0, -1, 0], [0, 0, 1], [1, 0, 0]]  # to the right, up and ahead of somebody who looks along x
+    stood = [[x, 2, 3, *axes[0], *axes[1], *axes[2]] for x in (1, 2)]
+    (tmp_path / "stood.json").write_text(json.dumps(stood))
+    for i in range(2):
+        Image.new("RGB", (64, 36), (90 * i, 40, 200)).save(tmp_path / f"{i:03}.png")
+    film.main(str(tmp_path), str(tmp_path / "stood.json"), str(tmp_path / "film"))
+    packed = (tmp_path / "film").read_bytes()
+    read = said(FILM, base64.b64encode(packed).decode(), VIEW.with_name("shots.js"))
+    assert read["eyes"] == [[1, 2, 3], [2, 2, 3]] and sum(read["sizes"]) == len(packed) - 12 - 2 * 52
+    np.testing.assert_allclose(read["fit"], [36 / 64 / 2 / np.tan(0.5), 1 / 2 / np.tan(0.5)], rtol=1e-6)
+    np.testing.assert_array_equal(np.reshape(read["turn"], (3, 3)).T, axes)
+    here, near, far, turned, away = read["shown"]
+    assert here == 1 and 0 < near < 1 and far == 0 and 0 < turned < 1 and away == 0

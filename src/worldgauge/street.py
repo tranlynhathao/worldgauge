@@ -322,6 +322,22 @@ def prepare(scene: Scene, frames: Mapping[int, np.ndarray]) -> dict[str, np.ndar
     }
 
 
+def straight(scene: Scene, wide: int, high: int) -> np.ndarray:
+    """Where a camera without the bend of the lens, one radian high, finds its pixels in a frame of the video, from
+    -1 to 1 across and down: `high` x `wide` x 2."""
+    y, x = (np.mgrid[:high, :wide] + 0.5) * (2 * np.tan(0.5) / high)
+    rays = np.stack([x - x.mean(), y - y.mean(), np.ones_like(x)], -1)
+    places = scene.camera.project(rays.reshape(-1, 3)) / (WIDTH / 2, HEIGHT / 2) - 1
+    return places.reshape(high, wide, 2).astype(np.float32)
+
+
+def stood(scene: Scene) -> np.ndarray:
+    """Where the camera was in every frame, and which way its right, its up and its ahead pointed: 121 x 12."""
+    poses = np.stack([scene.camera_pose(f)[:3] for f in range(FRAMES)])
+    axes = poses[:, :, :3].transpose(0, 2, 1) * np.array([1, -1, 1])[:, None]
+    return np.hstack([poses[:, :, 3] - poses[0, :, 3], axes.reshape(-1, 9)])
+
+
 def classes(frames: Mapping[int, np.ndarray]) -> np.ndarray:
     """What each of the network's pixels shows, as one of the classes of Cityscapes."""
     from worldgauge.overlap import Segmenter

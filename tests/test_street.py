@@ -290,3 +290,17 @@ def test_the_core_wants_as_many_poses_as_things():
     ]
     with pytest.raises((ValueError, IndexError)):
         _core.Fit(np.zeros(2, np.uint16), *one)
+
+
+def test_a_straight_picture_has_every_place_where_the_lens_saw_it():
+    drive, frame = Drive(), 40
+    places, stood = street.straight(drive, 640, 360), street.stood(drive)
+    eye, (right, up, ahead) = stood[frame, :3], stood[frame, 3:].reshape(3, 3)
+    across, along = np.random.default_rng(5).uniform((-9, -5), (9, 5), (300, 2)).T[..., None]
+    away = 20 * ahead + across * right + along * up
+    focal = 180 / np.tan(0.5)
+    x, y = 320 + focal * (away @ right) / (away @ ahead), 180 - focal * (away @ up) / (away @ ahead)
+    back = np.linalg.inv(drive.camera_pose(frame))
+    seen = drive.camera.project((drive.camera_pose(0)[:3, 3] + eye + away) @ back[:3, :3].T + back[:3, 3])
+    found = (places[y.astype(int), x.astype(int)] + 1) * (WIDTH / 2, HEIGHT / 2)
+    np.testing.assert_allclose(found, seen, atol=3)  # a pixel of this picture is about two of the video's

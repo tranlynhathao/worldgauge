@@ -234,6 +234,19 @@ def _prepare(args: argparse.Namespace) -> None:
     np.savez(args.out, **given)
 
 
+def _frames(args: argparse.Namespace) -> None:
+    from PIL import Image
+
+    store = cosmos.Store(args.data)
+    [(video, path)] = _videos(args, store).items()
+    scene = store.scene(video.clip, video.chunk)
+    args.out.mkdir(parents=True, exist_ok=True)
+    np.save(args.out / "places.npy", street.straight(scene, 2048, 1152))
+    (args.out / "stood.json").write_text(json.dumps(street.stood(scene).round(6).tolist()))
+    for frame, picture in detect.frames(path, range(FRAMES)):
+        Image.fromarray(picture).save(args.out / f"{frame:03}.png")
+
+
 def _rebuild(args: argparse.Namespace) -> None:
     """The fit does not see every tenth frame. Those tell how well the street looks from elsewhere."""
     from PIL import Image
@@ -401,7 +414,10 @@ def main() -> None:
     again = commands.add_parser(
         "rebuild", help="make a street in 3D out of one video: needs torch, transformers, scipy"
     )
-    for command in (given, again):
+    every = commands.add_parser(
+        "frames", help="write every frame of one video, and how to see it without the lens"
+    )
+    for command in (given, again, every):
         command.add_argument("--sample", type=Path, required=True)
         command.add_argument("--clip", required=True, help="the start of its name is enough")
         command.add_argument("--chunk", type=int, choices=(0, 1), required=True)
@@ -409,6 +425,7 @@ def main() -> None:
         command.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
         command.add_argument("--out", type=Path, required=True)
     given.set_defaults(run=_prepare)
+    every.set_defaults(run=_frames)
     again.add_argument("--network", type=Path, required=True, help="the output of `rebuild/network.py`")
     again.add_argument("--steps", type=int, default=800, help="how long to fit the street to the video")
     again.add_argument("--look", type=Path, help="save a picture of the street next to the video")
