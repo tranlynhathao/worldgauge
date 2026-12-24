@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from worldgauge import archive, check, cosmos, detect, judge, lidar, overlap, stage
+from worldgauge import archive, check, cosmos, detect, judge, lidar, overlap, stage, street
 from worldgauge.scene import FRAMES
 
 
@@ -77,32 +77,40 @@ def _detect(args: argparse.Namespace) -> None:
             print(f"{video}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
 
+def _findings(video: cosmos.Video, verdict: judge.Verdict) -> list[dict]:
+    """One line per object and one per road user that the scene does not have."""
+    where = {"clip": video.clip, "chunk": video.chunk, "weather": video.weather}
+    rows = []
+    for f in verdict.findings:
+        shift = f.shift()
+        rows.append(
+            where
+            | {"object": f.object, "kind": f.kind, "metres": round(f.distance, 1), "drawn": round(f.drawn, 3)}
+            | {"looks": [[look.frame, look.found is not None] for look in f.looks]}
+            | {"shift": shift and [round(shift.right, 2), round(shift.beyond, 2), round(shift.doubt, 2)]}
+        )
+    for s in verdict.strangers:
+        box = [round(float(v), 1) for v in s.found.box]
+        rows.append(where | {"stranger": s.found.kind, "frame": s.frame, "score": s.found.score, "box": box})
+    return rows
+
+
+def _seen(found: Path) -> dict[cosmos.Video, dict[int, list[detect.Detection]]]:
+    """What the detector found in each frame of each video, from its output or a folder with it."""
+    seen: dict[cosmos.Video, dict[int, list[detect.Detection]]] = {}
+    for path in sorted([*found.rglob("*.jsonl"), *found.rglob("found.jsonl.gz")]) if found.is_dir() else [found]:
+        for row in _rows(path):
+            boxes = [detect.Detection(kind, score, np.array(box)) for kind, score, box in row["found"]]
+            seen.setdefault(cosmos.Video.named(row["video"]), {})[row["frame"]] = boxes
+    return seen
+
+
 def _judge(args: argparse.Namespace) -> None:
     """One line per object and video, and one per road user that the scene does not have."""
-    seen: dict[cosmos.Video, dict[int, list[detect.Detection]]] = {}
-    for path in sorted(args.found.rglob("*.jsonl")):
-        for line in path.read_text().splitlines():
-            row = json.loads(line)
-            found = [detect.Detection(kind, score, np.array(box)) for kind, score, box in row["found"]]
-            seen.setdefault(cosmos.Video.named(row["video"]), {})[row["frame"]] = found
-    store = cosmos.Store(args.data)
+    seen, store = _seen(args.found), cosmos.Store(args.data)
 
     def one(video: cosmos.Video) -> list[dict]:
-        verdict = judge.judge(store.scene(video.clip, video.chunk), seen[video])
-        where = {"clip": video.clip, "chunk": video.chunk, "weather": video.weather}
-        rows = []
-        for f in verdict.findings:
-            shift = f.shift()
-            rows.append(
-                where
-                | {"object": f.object, "kind": f.kind, "metres": round(f.distance, 1), "drawn": round(f.drawn, 3)}
-                | {"looks": [[look.frame, look.found is not None] for look in f.looks]}
-                | {"shift": shift and [round(shift.right, 2), round(shift.beyond, 2), round(shift.doubt, 2)]}
-            )
-        for s in verdict.strangers:
-            box = [round(float(v), 1) for v in s.found.box]
-            rows.append(where | {"stranger": s.found.kind, "frame": s.frame, "score": s.found.score, "box": box})
-        return rows
+        return _findings(video, judge.judge(store.scene(video.clip, video.chunk), seen[video]))
 
     with ThreadPoolExecutor(8) as pool, args.out.open("w") as out:
         for rows in pool.map(one, sorted(seen)):
@@ -197,17 +205,74 @@ def _compare(args: argparse.Namespace) -> None:
     print(json.dumps(result, indent=2, default=lambda s: [round(v, 3) for v in (s.value, s.low, s.high)]))
 
 
+def _videos(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video, Path]:
+    """The videos of one stretch of road, or only the one of a weather."""
+    wanted = []
+    for entry in archive.load_index(args.sample):
+        video = cosmos.Video.named(entry.name)
+        if video.clip.startswith(args.clip) and video.chunk == args.chunk:
+            wanted += [entry] if getattr(args, "weather", None) in (None, video.weather) else []
+    videos = store.videos(wanted)
+    if len({video.clip for video in videos}) != 1:
+        raise SystemExit(f"{len(videos)} videos match, of more or less than one clip")
+    return videos
+
+
 def _stage(args: argparse.Namespace) -> None:
+    store, seen = cosmos.Store(args.data), _seen(args.found)
+    videos = _videos(args, store)
+    scene = store.scene(next(iter(videos)).clip, args.chunk)
+    findings = [row for video in videos for row in _findings(video, judge.judge(scene, seen[video]))]
+    stage.write(scene, videos, findings, args.out)
+
+
+def _prepare(args: argparse.Namespace) -> None:
     store = cosmos.Store(args.data)
-    entries = [
-        e
-        for e in archive.load_index(args.sample)
-        if (v := cosmos.Video.named(e.name)).clip.startswith(args.clip) and v.chunk == args.chunk
-    ]
-    videos = store.videos(entries)
-    [clip] = {v.clip for v in videos}
-    findings = _rows(args.judged)
-    stage.write(store.scene(clip, args.chunk), videos, findings, args.out)
+    [(video, path)] = _videos(args, store).items()
+    given = street.prepare(store.scene(video.clip, video.chunk), dict(detect.frames(path, map(int, street.KEYS))))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(args.out, **given)
+
+
+def _rebuild(args: argparse.Namespace) -> None:
+    """The fit does not see every tenth frame. Those tell how well the street looks from elsewhere."""
+    from PIL import Image
+
+    started = time.monotonic()
+    store = cosmos.Store(args.data)
+    [(video, path)] = _videos(args, store).items()
+    unseen = set(range(5, FRAMES, 10)) - set(street.KEYS)
+    frames = dict(detect.frames(path, sorted({*range(0, FRAMES, 2), *map(int, street.KEYS), *unseen})))
+    classes = street.classes(frames)
+    with np.load(args.network) as rebuilt:
+        world = street.build(store.scene(video.clip, video.chunk), rebuilt, classes, frames)
+    kept = {f: frames.pop(f) for f in unseen}
+    before = street.likeness(world, kept)
+
+    def tell(step: int, error: float) -> None:
+        if step % 50 == 49:
+            print(f"step {step + 1}: {error:.4f}, {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
+
+    street.fit(world, frames, args.steps, tell=tell)
+    after = street.likeness(world, kept)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.with_suffix(".street").write_bytes(street.pack(world))
+    around = Image.fromarray((world.around.clip(0, 1) * 255).round().astype(np.uint8))
+    around.save(args.out.with_suffix(".webp"), quality=88)
+    left, away = street.details(world, frames, classes)
+    Image.fromarray(left).save(args.out.with_suffix(".detail.webp"), quality=80, method=6)
+    Image.fromarray(away).save(args.out.with_suffix(".far.webp"), lossless=True)
+    row = {"clip": video.clip, "chunk": video.chunk, "weather": video.weather, "gaussians": len(world.cloud)}
+    row |= {"unseen": {f: [round(before[f], 2), round(after[f], 2)] for f in sorted(kept)}}
+    args.out.with_suffix(".json").write_text(json.dumps(row) + "\n")
+    if args.look:
+        side, above = np.eye(4), np.eye(4)
+        side[:3, 3], above[:3, 3] = (-2.2, -1.2, 0), (2.5, -2.5, 3)
+        f = sorted(kept)[len(kept) // 2]
+        views = [kept[f] / 255, world.draw(f), *(world.draw(f, world.camera(f) @ v) for v in (side, above))]
+        sheet = np.concatenate([np.concatenate(views[:2], 1), np.concatenate(views[2:], 1)])
+        args.look.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray((sheet.clip(0, 1) * 255).astype(np.uint8)).save(args.look, quality=92)
 
 
 def _survey(args: argparse.Namespace) -> None:
@@ -278,7 +343,7 @@ def main() -> None:
     find.set_defaults(run=_detect)
 
     verdict = commands.add_parser("judge", help="compare what was found with the scenes")
-    verdict.add_argument("--found", type=Path, required=True, help="the folder with the output of `detect`")
+    verdict.add_argument("--found", type=Path, required=True, help="the output of `detect`, or a folder with it")
     verdict.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     verdict.add_argument("--out", type=Path, required=True)
     verdict.set_defaults(run=_judge)
@@ -325,12 +390,29 @@ def main() -> None:
 
     show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web")
     show.add_argument("--sample", type=Path, required=True)
-    show.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
+    show.add_argument("--found", type=Path, required=True, help="the output of `detect`")
     show.add_argument("--clip", required=True, help="the start of its name is enough")
     show.add_argument("--chunk", type=int, choices=(0, 1), required=True)
     show.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     show.add_argument("--out", type=Path, required=True)
     show.set_defaults(run=_stage)
+
+    given = commands.add_parser("prepare", help="write what the network of `rebuild` needs of one video")
+    again = commands.add_parser(
+        "rebuild", help="make a street in 3D out of one video: needs torch, transformers, scipy"
+    )
+    for command in (given, again):
+        command.add_argument("--sample", type=Path, required=True)
+        command.add_argument("--clip", required=True, help="the start of its name is enough")
+        command.add_argument("--chunk", type=int, choices=(0, 1), required=True)
+        command.add_argument("--weather", choices=cosmos.WEATHERS, required=True)
+        command.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+        command.add_argument("--out", type=Path, required=True)
+    given.set_defaults(run=_prepare)
+    again.add_argument("--network", type=Path, required=True, help="the output of `rebuild/network.py`")
+    again.add_argument("--steps", type=int, default=800, help="how long to fit the street to the video")
+    again.add_argument("--look", type=Path, help="save a picture of the street next to the video")
+    again.set_defaults(run=_rebuild)
 
     survey = commands.add_parser("survey", help="list the objects to ask about in clips drawn at random")
     survey.add_argument("--index", type=Path, default=Path("index/conditions.csv.gz"))

@@ -12,7 +12,7 @@ from test_camera import LENS
 from worldgauge.scene import HEIGHT, WIDTH, Lens
 from worldgauge.stage import table
 
-VIEW = Path(__file__).parents[1] / "web" / "view.js"
+VIEW = Path(__file__).parents[1] / "web" / "shapes.js"
 SCRIPT = """
 import { readFileSync } from 'node:fs';
 const { Lens } = await import(process.argv[1]);

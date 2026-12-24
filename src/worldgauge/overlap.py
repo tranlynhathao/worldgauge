@@ -34,14 +34,16 @@ def score(classes: np.ndarray, box: np.ndarray, kind: str) -> float:
 
 
 class Segmenter:
-    """The class of every pixel of a frame."""
+    """The class of every pixel of a frame. The model is shown it `high` pixels high, or as large as it expects."""
 
-    def __init__(self) -> None:
+    def __init__(self, high: int | None = None) -> None:
         import torch
         from transformers import OneFormerForUniversalSegmentation, OneFormerProcessor
 
         self._torch = torch
         self._prepare = OneFormerProcessor.from_pretrained(MODEL, revision=REVISION)
+        if high:
+            self._prepare.image_processor.size = {"shortest_edge": high, "longest_edge": 2 * high}
         self._model = OneFormerForUniversalSegmentation.from_pretrained(MODEL, revision=REVISION).eval()
 
     def __call__(self, frame: np.ndarray) -> np.ndarray:

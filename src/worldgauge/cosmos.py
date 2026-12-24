@@ -23,6 +23,8 @@ ROOT = f"https://huggingface.co/datasets/{REPOSITORY}/resolve/{REVISION}"
 VIDEOS = [f"{ROOT}/cosmos_synthetic/single_view/generation.tar.gz.part-{i:03}" for i in range(17)]
 CONDITIONS = [f"{ROOT}/cosmos_synthetic/single_view/hdmap.tar.gz"]
 
+WEATHERS = ("Foggy", "Golden_hour", "Morning", "Night", "Rainy", "Snowy", "Sunny")
+
 _LABELS = ("all_object_info", "pose", "ftheta_intrinsic")  # in the order that `Scene` takes them
 
 

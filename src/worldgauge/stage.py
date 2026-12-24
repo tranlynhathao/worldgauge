@@ -1,14 +1,13 @@
-"""One stretch of road for the viewer on the web: the street in 3D, its objects, the videos and the verdicts.
+"""One stretch of road for the viewer on the web: its road users, the videos and the verdicts.
 
-`stage.json` describes it. `points.bin` holds the LiDAR points, eight bytes each: x, y, z as 16-bit steps, the
-object they belong to (0 is the street) and how bright they are. `poses.bin` holds a 3 x 4 matrix of 32-bit floats
-for the camera and then for every object, frame by frame, with NaN where an object has no label.
+`stage.json` describes it. `points.bin` holds the LiDAR points on the road users, eight bytes each: x, y, z as
+16-bit steps in the frame of the box, the object they belong to and how bright they are. `poses.bin` holds a 3 x 4
+matrix of 32-bit floats for the camera and then for every object, frame by frame, with NaN where there is no label.
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -30,60 +29,34 @@ def _thin(points: np.ndarray, spacing: float) -> np.ndarray:
     return np.unique((cells[:, 0] * across[1] + cells[:, 1]) * across[2] + cells[:, 2], return_index=True)[1]
 
 
-def _thin_street(points: np.ndarray, path: np.ndarray) -> np.ndarray:
-    """Fine where the car drives and coarser further away, where the points are seen from afar."""
-    away = np.min([np.linalg.norm(points[:, :2] - eye[:2], axis=1) for eye in path], axis=0)
-    kept = []
-    for near, far, spacing in ((0, 14, 0.07), (14, 28, 0.11), (28, 50, 0.18), (50, np.inf, 0.3)):
-        ring = np.flatnonzero((away >= near) & (away < far))
-        if len(ring):
-            kept.append(ring[_thin(points[ring, :3], spacing)])
-    return np.concatenate(kept)
-
-
-def _cloud(scene: Scene, ids: list[str], every: int, most: int) -> tuple[np.ndarray, dict, dict]:
-    """The street in the world's frame, each object's points in its own, and the LiDAR's view of it."""
+def _cloud(scene: Scene, ids: list[str], every: int) -> tuple[np.ndarray, dict, dict]:
+    """What the LiDAR measured on each object, and how freely it could see it."""
     start = FRAMES * scene.chunk
     first = -(-start // lidar.EVERY) * lidar.EVERY
-    street, own, free_view = [], {i: [] for i in range(1, len(ids) + 1)}, {}
+    own, free = {i: [] for i in range(1, len(ids) + 1)}, {}
     for sweep in lidar.sweeps(scene.clip, range(first, start + FRAMES, every)):
-        points, bright = sweep.points, sweep.bright
-        free = np.ones(len(points), bool)
         for thing in scene.objects(sweep.label - start):
-            local = (points - thing.pose[:3, 3]) @ thing.pose[:3, :3]
+            if thing.id not in ids:
+                continue
+            local = (sweep.points - thing.pose[:3, 3]) @ thing.pose[:3, :3]
             inside = (np.abs(local) < thing.size / 2 + 0.08).all(1) & (local[:, 2] > 0.06 - thing.size[2] / 2)
-            free &= ~inside
-            if thing.id in ids and (seen := lidar.beams(sweep, thing)).towards >= 15:
-                free_view.setdefault(thing.id, []).append(seen.free)
-            if thing.id in ids and inside.any():
-                own[ids.index(thing.id) + 1].append(np.c_[local[inside], bright[inside]])
-        street.append(np.c_[points[free], bright[free]])
+            if (seen := lidar.beams(sweep, thing)).towards >= 15:
+                free.setdefault(thing.id, []).append(seen.free)
+            own[ids.index(thing.id) + 1].append(np.c_[local[inside], sweep.bright[inside]])
     rng = np.random.default_rng(0)
-    path = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(0, FRAMES, 12)])
-    whole = np.concatenate(street)
-    thinned = [(0, whole[_thin_street(whole, path)])]
-    for i, pieces in own.items():
-        if pieces:
-            thing = np.concatenate(pieces)
-            thinned.append((i, thing[rng.permutation(_thin(thing[:, :3], 0.06))[:4000]]))
+    whole = {i: np.concatenate(pieces) for i, pieces in own.items() if any(map(len, pieces))}
+    if not whole:
+        return np.empty(0, _POINT), {"count": 0, "low": [0, 0, 0], "step": 1}, free
+    thinned = [(i, p[rng.permutation(_thin(p[:, :3], 0.06))[:4000]]) for i, p in whole.items()]
     index = np.concatenate([np.full(len(p), i) for i, p in thinned])
     points = np.concatenate([p for _, p in thinned])
-    # In a random order, so that a slow device can draw the first part of them only. Objects are never cut.
-    order = rng.permutation(len(points))
-    order = np.r_[order[index[order] > 0], order[index[order] == 0]][:most]
-    index, points = index[order], points[order]
     low, high = points[:, :3].min(0), points[:, :3].max(0)
     step = float((high - low).max() / 65535)
     cloud = np.empty(len(points), _POINT)
     cloud["place"] = np.round((points[:, :3] - low) / step)
     cloud["object"] = index
     cloud["bright"] = np.round(np.sqrt(points[:, 3].clip(0, 1)) * 255)
-    print(f"{len(whole)} points of the street, {len(thinned[0][1])} after thinning", file=sys.stderr)
-    return (
-        cloud,
-        {"count": len(cloud), "objects": int((index > 0).sum()), "low": low.tolist(), "step": step},
-        free_view,
-    )
+    return cloud, {"count": len(cloud), "low": low.tolist(), "step": step}, free
 
 
 def table(lens: Lens) -> dict:
@@ -116,19 +89,29 @@ def _poses(scene: Scene, ids: list[str]) -> np.ndarray:
     return poses
 
 
-def _smaller(video: Path, out: Path) -> None:
-    """The same video at a fifth of the size, with a full picture every half second to jump to."""
+def film(pictures: Iterable, out: Path) -> None:
+    """A small video of pictures or of another video's frames, with a full one every half second to jump to."""
     import av
 
-    with av.open(str(video)) as old, av.open(str(out), "w", options={"movflags": "+faststart"}) as new:
+    with av.open(str(out), "w", options={"movflags": "+faststart"}) as new:
         options = {"crf": "25", "preset": "medium", "bf": "0"}
         stream = new.add_stream("libx264", rate=RATE, width=WIDTH, height=HEIGHT, options=options)
         stream.pix_fmt, stream.gop_size = "yuv420p", RATE // 2
-        for i, frame in enumerate(old.decode(video=0)):
-            plain = frame.reformat(format="yuv420p")
+        for i, picture in enumerate(pictures):
+            if isinstance(picture, np.ndarray):
+                picture = av.VideoFrame.from_ndarray(picture, "rgb24")
+            plain = picture.reformat(format="yuv420p")
             plain.pts, plain.time_base = i, stream.codec_context.time_base
             new.mux(stream.encode(plain))
         new.mux(stream.encode())
+
+
+def _smaller(video: Path, out: Path) -> None:
+    """The same video at a fifth of the size."""
+    import av
+
+    with av.open(str(video)) as old:
+        film(old.decode(video=0), out)
 
 
 def write(
@@ -138,7 +121,6 @@ def write(
     out: Path,
     *,
     every: int = 6,
-    most: int = 700_000,
 ) -> None:
     """Everything the viewer needs to show this stretch, from its videos and the output of `judge`."""
     out.mkdir(parents=True, exist_ok=True)
@@ -156,7 +138,7 @@ def write(
             asked.setdefault(row["object"], {})[row["weather"]] = {k: row[k] for k in ("drawn", "looks", "shift")}
     weathers = sorted(video.weather for video in videos)
     with ThreadPoolExecutor(3) as pool:  # the points come over the network while the videos are made
-        clouds = pool.submit(_cloud, scene, ids, every, most)
+        clouds = pool.submit(_cloud, scene, ids, every)
         list(pool.map(lambda v: _smaller(videos[v], out / f"{v.weather}.mp4"), videos))
         cloud, points, free = clouds.result()
     cloud.tofile(out / "points.bin")
