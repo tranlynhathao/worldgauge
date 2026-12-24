@@ -1,26 +1,73 @@
-# Trial: how some models that name the parts of a picture do at night, in rain, fog and snow.
+# Trial: every frame enlarged as a whole, how far away everything in it is, and what its parts are called.
 name: Overlap
 
 on:
   workflow_dispatch:
     inputs:
       streets: { description: Which ones, required: true }
+      what: { description: "whole, away, names", default: '["whole", "away", "names"]' }
 
 permissions: { contents: read }
 
+env:
+  FINER: https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
+  FINER_SHA256: 49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb
+  WHICH: >-
+    .[] | select(.name == $name) | "VIDEO=--sample measurements/\(.set)/sample.csv.gz --clip \(.clip) --chunk \(.chunk) --weather \($weather)"
+
 jobs:
-  kinds:
-    name: Kinds ${{ matrix.street }}
+  away:
+    name: Away ${{ matrix.street }} ${{ matrix.part }}
+    if: contains(inputs.what, 'away')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix: { street: "${{ fromJSON(inputs.streets) }}" }
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { street: "${{ fromJSON(inputs.streets) }}", part: [0, 1] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - uses: actions/checkout@v7
+        with: { repository: ByteDance-Seed/depth-anything-3, ref: 3d835ec1a5802d64a8b8b15f817a1ab54809bfe4, path: deep-code }
+      - run: |
+          uv pip install --torch-backend cpu torch==2.9.1 einops==0.8.1 omegaconf==2.3.0 addict==2.4.0 safetensors==0.6.2 scipy==1.16.3
+          mkdir -p weights
+          at=https://huggingface.co/depth-anything/DA3-BASE/resolve/f4a6c9b3c95e41c82048423d3493a81ec3fa810e
+          curl -sSfL --retry 5 -o weights/config.json $at/config.json
+          curl -sSfL --retry 5 -o weights/model.safetensors $at/model.safetensors
+          echo "e01067dc1659613083d9145a9a2547ccdbe6ccbbf83c4fe7b3e8a4e2bdae78b5  weights/model.safetensors" | sha256sum -c
+      - run: uv run --no-sync python trial/away.py "${{ matrix.street }}" deep-code weights ${{ matrix.part }}/2 away
+      - uses: actions/upload-artifact@v7
+        with: { name: "away-${{ matrix.street }}-${{ matrix.part }}", path: away, retention-days: 14 }
+
+  names:
+    name: Names ${{ matrix.street }} ${{ matrix.part }}
+    if: contains(inputs.what, 'names')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { street: "${{ fromJSON(inputs.streets) }}", part: [0, 1] } }
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked --no-dev
       - run: uv pip install --torch-backend cpu torch==2.9.1 torchvision==0.24.1 transformers==4.57.6 scipy==1.16.3
-      - run: uv run --no-sync python trial/kinds.py "${{ matrix.street }}" kinds
+      - run: uv run --no-sync python trial/names.py "${{ matrix.street }}" ${{ matrix.part }}/2 names
       - uses: actions/upload-artifact@v7
-        with: { name: "kinds-${{ matrix.street }}", path: kinds, retention-days: 7 }
+        with: { name: "names-${{ matrix.street }}-${{ matrix.part }}", path: names, retention-days: 14 }
+
+  whole:
+    name: Whole ${{ matrix.street }} ${{ matrix.part }}
+    if: contains(inputs.what, 'whole')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { street: "${{ fromJSON(inputs.streets) }}", part: [0, 1, 2, 3] } }
+    env: { STREET: "${{ matrix.street }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - run: jq -r --arg name "${STREET%-*}" --arg weather "${STREET##*-}" "$WHICH" web/streets.json >> "$GITHUB_ENV"
+      - run: uv run --no-sync worldgauge frames $VIDEO --out frames && mv frames/places.npy .
+      - run: curl -sSfL --retry 5 -o finer.pth "$FINER" && echo "$FINER_SHA256  finer.pth" | sha256sum -c
+      - run: uv run rebuild/repair.py --finer finer.pth --views frames --part ${{ matrix.part }}/4 --out pictures
+      - uses: actions/upload-artifact@v7
+        with: { name: "whole-${{ matrix.street }}-${{ matrix.part }}", path: pictures, retention-days: 14 }
