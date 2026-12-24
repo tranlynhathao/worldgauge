@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from worldgauge.overlap import score
+from worldgauge.overlap import filled, score
 
 pytest.importorskip("scipy")
 
@@ -29,6 +29,14 @@ def test_a_person_counts_by_how_much_of_the_patches_lies_in_the_box():
     assert score(classes, _box(5, 25, 12, 20), "Person") == pytest.approx(0.5)
     assert score(classes, _box(5, 25, 20, 30), "Person") == 0
     assert score(classes, _box(5, 25, 8, 20), "Rider") == 0
+
+
+def test_a_place_is_filled_by_people_and_what_they_ride_or_by_vehicles():
+    classes = np.full((10, 10), _ROAD)
+    classes[:5], classes[5:8] = _PERSON, _CAR
+    assert filled(classes, "Person") == filled(classes, "person") == filled(classes, "bicycle") == 0.5
+    assert filled(classes, "Automobile") == filled(classes, "truck") == pytest.approx(0.3)
+    assert filled(classes[:0], "Person") == 0
 
 
 def test_a_box_that_is_hidden_altogether_scores_nothing():

@@ -38,7 +38,7 @@ class Case:
 def looks(judged: Iterable[Mapping]) -> list[Case]:
     """Every look in the output of `judge`."""
     return [
-        Case(cosmos.Video(r["clip"], r["chunk"], r["weather"]), r["object"], r["kind"], frame, found)
+        Case(cosmos.Video(r["clip"], r["chunk"], r["weather"]), r["object"], r["kind"], frame, bool(found))
         for r in judged
         if "object" in r
         for frame, found in r["looks"]

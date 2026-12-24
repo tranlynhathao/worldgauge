@@ -1,9 +1,10 @@
-"""Another way to check an object: how well a segmentation of the frame fits the box it should be in.
+"""What a segmentation of a frame says of an object: a second model of another kind than the detector.
 
-The rule is the one that NVIDIA's Cosmos Evaluator publishes for its objects check. People count by how much of
-the patches that touch their box lies in it, vehicles by how much of their box is filled. The model is not
-NVIDIA's, whose terms are its own, but OneFormer trained on Cityscapes (MIT), so the scores are not those of
-their tool.
+`filled` is what the judge asks it, how much of a place shows somebody. `score` is another way to check an object
+by itself, with the rule that NVIDIA's Cosmos Evaluator publishes for its objects check: people count by how much
+of the patches that touch their box lies in it, vehicles by how much of their box is filled. The model is not
+NVIDIA's, whose terms are its own, but OneFormer trained on Cityscapes (MIT), so the scores are not those of their
+tool.
 """
 
 from __future__ import annotations
@@ -17,7 +18,14 @@ REVISION = "8ed649db2cc1756b8bc36f0cad00b0812e333027"
 THERE = 0.3  # below this, says the evaluator's documentation, the object may be missing
 
 # Cityscapes' classes by their number.
-_PERSON, _RIDER, _CAR, _TRUCK, _BUS, _MOTORCYCLE, _BICYCLE = 11, 12, 13, 14, 15, 17, 18
+_PERSON, _RIDER, _CAR, _TRUCK, _BUS, _TRAIN, _MOTORCYCLE, _BICYCLE = range(11, 19)
+_ALIVE = frozenset({"Person", "Rider", "person", "bicycle", "motorcycle"})  # as labels and detectors call them
+
+
+def filled(classes: np.ndarray, kind: str) -> float:
+    """The share of these pixels that show people and what they ride, or vehicles."""
+    wanted = (_PERSON, _RIDER, _MOTORCYCLE, _BICYCLE) if kind in _ALIVE else (_CAR, _TRUCK, _BUS, _TRAIN)
+    return float(np.isin(classes, wanted).mean()) if classes.size else 0.0
 
 
 def score(classes: np.ndarray, box: np.ndarray, kind: str) -> float:

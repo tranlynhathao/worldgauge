@@ -8,6 +8,7 @@ import sys
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -77,6 +78,14 @@ def _detect(args: argparse.Namespace) -> None:
             print(f"{video}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
 
+def _beside(look: judge.Look) -> list[float] | None:
+    """How far each side of what was found is from where it should be, by the height of the outline."""
+    if not look.there:
+        return None
+    left, top, right, bottom = (look.found.box - look.outline) / (look.outline[3] - look.outline[1])
+    return [round(float(v), 2) for v in (left, top, right, bottom)]
+
+
 def _findings(video: cosmos.Video, verdict: judge.Verdict) -> list[dict]:
     """One line per object and one per road user that the scene does not have."""
     where = {"clip": video.clip, "chunk": video.chunk, "weather": video.weather}
@@ -85,8 +94,9 @@ def _findings(video: cosmos.Video, verdict: judge.Verdict) -> list[dict]:
         shift = f.shift()
         rows.append(
             where
-            | {"object": f.object, "kind": f.kind, "metres": round(f.distance, 1), "drawn": round(f.drawn, 3)}
-            | {"looks": [[look.frame, look.found is not None] for look in f.looks]}
+            | {"object": f.object, "kind": f.kind, "metres": round(f.distance, 1), "state": f.state}
+            | {"drawn": round(f.drawn, 3), "looks": [[look.frame, look.there] for look in f.looks]}
+            | {"boxes": [_beside(look) for look in f.looks], "rival": f.rival if f.state == "unclear" else None}
             | {"shift": shift and [round(shift.right, 2), round(shift.beyond, 2), round(shift.doubt, 2)]}
         )
     for s in verdict.strangers:
@@ -95,22 +105,34 @@ def _findings(video: cosmos.Video, verdict: judge.Verdict) -> list[dict]:
     return rows
 
 
-def _seen(found: Path) -> dict[cosmos.Video, dict[int, list[detect.Detection]]]:
-    """What the detector found in each frame of each video, from its output or a folder with it."""
-    seen: dict[cosmos.Video, dict[int, list[detect.Detection]]] = {}
+Seen = dict[cosmos.Video, dict[int, list[detect.Detection]]]
+Filled = dict[cosmos.Video, dict[int, dict[str, float]]]
+
+
+def _seen(found: Path, confirmed: Path | None = None) -> tuple[Seen, Filled]:
+    """What the detector found in each frame of each video, from its output or a folder with it, and what a second
+    model says of that and of the places of all objects."""
+    seen: Seen = {}
+    filled: Filled = {}
     for path in sorted([*found.rglob("*.jsonl"), *found.rglob("found.jsonl.gz")]) if found.is_dir() else [found]:
         for row in _rows(path):
             boxes = [detect.Detection(kind, score, np.array(box)) for kind, score, box in row["found"]]
             seen.setdefault(cosmos.Video.named(row["video"]), {})[row["frame"]] = boxes
-    return seen
+    for row in _rows(confirmed) if confirmed else ():
+        video, frame = cosmos.Video.named(row["video"]), row["frame"]
+        filled.setdefault(video, {})[frame] = row["places"]
+        boxes = seen[video][frame]
+        seen[video][frame] = [replace(d, shown=share) for d, share in zip(boxes, row["found"], strict=True)]
+    return seen, filled
 
 
 def _judge(args: argparse.Namespace) -> None:
     """One line per object and video, and one per road user that the scene does not have."""
-    seen, store = _seen(args.found), cosmos.Store(args.data)
+    (seen, filled), store = _seen(args.found, args.confirmed), cosmos.Store(args.data)
 
     def one(video: cosmos.Video) -> list[dict]:
-        return _findings(video, judge.judge(store.scene(video.clip, video.chunk), seen[video]))
+        scene = store.scene(video.clip, video.chunk)
+        return _findings(video, judge.judge(scene, seen[video], filled=filled.get(video)))
 
     with ThreadPoolExecutor(8) as pool, args.out.open("w") as out:
         for rows in pool.map(one, sorted(seen)):
@@ -203,6 +225,34 @@ def _segment(args: argparse.Namespace) -> None:
             print(f"{video} {i}: {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
 
 
+def _confirm(args: argparse.Namespace) -> None:
+    """For every frame, how much of each detection and of each object's place shows somebody."""
+    from PIL import Image
+
+    (seen, _), store = _seen(args.found), cosmos.Store(args.data)
+
+    def one(video: cosmos.Video) -> list[dict]:
+        rows, scene = [], store.scene(video.clip, video.chunk)
+        for frame, found in sorted(seen[video].items()):
+            classes = np.asarray(Image.open(args.segments / str(video) / f"{frame:03}.png"))
+            kinds = {o.id: o.kind for o in scene.objects(frame)}
+            boxes = [np.r_[np.floor(d.box[:2]), np.ceil(d.box[2:])].clip(0).astype(int) for d in found]
+            inside = [classes[top:bottom, left:right] for left, top, right, bottom in boxes]
+            shares = [round(overlap.filled(part, d.kind), 3) for part, d in zip(inside, found, strict=True)]
+            places = {
+                key: round(overlap.filled(classes[place], kinds[key]), 3)
+                for key, place in scene.boxes(frame).items()
+                if kinds[key] in judge.MATCHES and place.any()
+            }
+            rows.append({"video": str(video), "frame": frame, "found": shares, "places": places})
+        return rows
+
+    videos = [video for video in sorted(seen) if (args.segments / str(video)).is_dir()]
+    with ThreadPoolExecutor(4) as pool, gzip.open(args.out, "wt") as out:
+        for rows in pool.map(one, videos):
+            out.writelines(json.dumps(row) + "\n" for row in rows)
+
+
 def _compare(args: argparse.Namespace) -> None:
     every, cases = check.looks(_rows(args.judged)), check.kept(_rows(args.cases))
     answers = {row["id"]: row["answer"] for row in _rows(args.answers)}
@@ -236,10 +286,11 @@ def _videos(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video,
 
 
 def _stage(args: argparse.Namespace) -> None:
-    store, seen = cosmos.Store(args.data), _seen(args.found)
+    store, (seen, filled) = cosmos.Store(args.data), _seen(args.found, args.confirmed)
     videos = _videos(args, store)
     scene = store.scene(next(iter(videos)).clip, args.chunk)
-    findings = [row for video in videos for row in _findings(video, judge.judge(scene, seen[video]))]
+    verdicts = {video: judge.judge(scene, seen[video], filled=filled.get(video)) for video in videos}
+    findings = [row for video, verdict in verdicts.items() for row in _findings(video, verdict)]
     stage.write(scene, videos, findings, args.out)
 
 
@@ -412,6 +463,9 @@ def main() -> None:
 
     verdict = commands.add_parser("judge", help="compare what was found with the scenes")
     verdict.add_argument("--found", type=Path, required=True, help="the output of `detect`, or a folder with it")
+    verdict.add_argument(
+        "--confirmed", type=Path, help="the output of `confirm`, to say only what both models see"
+    )
     verdict.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     verdict.add_argument("--out", type=Path, required=True)
     verdict.set_defaults(run=_judge)
@@ -460,6 +514,13 @@ def main() -> None:
     parts.add_argument("--out", type=Path, required=True, help="a folder")
     parts.set_defaults(run=_segment)
 
+    both = commands.add_parser("confirm", help="hold what was found, and where nothing was, against `segment`")
+    both.add_argument("--found", type=Path, required=True, help="the output of `detect`")
+    both.add_argument("--segments", type=Path, required=True, help="the output of `segment`")
+    both.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    both.add_argument("--out", type=Path, required=True, help="ends in .jsonl.gz")
+    both.set_defaults(run=_confirm)
+
     against = commands.add_parser("compare", help="which of the two ways is right more often, by the judged looks")
     against.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
     against.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")
@@ -470,6 +531,7 @@ def main() -> None:
     show = commands.add_parser("stage", help="prepare a stretch of road for the viewer on the web")
     show.add_argument("--sample", type=Path, required=True)
     show.add_argument("--found", type=Path, required=True, help="the output of `detect`")
+    show.add_argument("--confirmed", type=Path, help="the output of `confirm`")
     show.add_argument("--clip", required=True, help="the start of its name is enough")
     show.add_argument("--chunk", type=int, choices=(0, 1), required=True)
     show.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")

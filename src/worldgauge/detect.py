@@ -18,6 +18,7 @@ class Detection:
     kind: str
     score: float
     box: np.ndarray  # left, top, right, bottom in pixels
+    shown: float | None = None  # the share of it in which another model sees the same, see `overlap`
 
 
 def frames(video: Path, wanted: Iterable[int]) -> Iterator[tuple[int, np.ndarray]]:
