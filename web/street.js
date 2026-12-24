@@ -130,8 +130,24 @@ const CHOOSE = detail(true), DETAIL = detail(false);
 
 // Puts the detail on the picture. Where only single pixels found some it would look like noise, so there and in thin gaps
 // the mean of what is around has to do, and where there is hardly any it is left out.
+// The road is taken from one sharp picture of it from above (road.py), wherever what is seen is no higher than a kerb above it and stands still.
 const MIX = [AROUND[0], `#version 300 es
-precision highp float; out vec4 o; uniform sampler2D picture, found; uniform vec2 screen, jitter; uniform int grid;
+precision highp float; in vec2 at; out vec4 o; uniform sampler2D picture, found, where, laid, level; uniform vec2 screen, jitter, rise; uniform int grid;
+uniform mat3 turn; uniform vec3 eye; uniform vec4 plot, front; uniform vec2 band; uniform float focal, paved;
+float ground(vec2 p) { return textureLod(level, (p - plot.xy)*rise, 0.).r; }
+void pave() {
+  vec3 ray = vec3(at*screen/2./focal, 1)*turn, p; float down = max(-ray.z, 1e-3), near = max((eye.z - band.y)/down, 0.), far = min((eye.z - band.x)/down, 150.), mid;
+  for (int i = 0; i < 10; i++) { mid = (near + far)/2.; p = eye + ray*mid; if (p.z > ground(p.xy)) near = mid; else far = mid; }   // where the ray meets the ground
+  vec3 a = eye + ray*near, b = eye + ray*far; float over = a.z - ground(a.xy), under = ground(b.xy) - b.z; p = mix(a, b, clamp(over/max(over + under, 1e-5), 0., 1.));
+  vec2 on = (p.xy - plot.xy)*plot.zw; vec4 road = textureGrad(laid, on, dFdx(on), dFdy(on)); if (road.a == 0. || ray.z >= 0.) return;
+  vec2 whole = vec2(textureSize(where, 0)), q = (gl_FragCoord.xy/screen + jitter/2.)*whole - .5, f = fract(q); ivec2 last = ivec2(whole) - 1; float fit = 0.;
+  for (int k = 0; k < 4; k++) {   // between the pixels of the board, so that the edges of what stands on the road stay smooth
+    ivec2 c = ivec2(k & 1, k >> 1); vec4 t = texelFetch(where, clamp(ivec2(floor(q)) + c, ivec2(0), last), 0); if (t.w < .5) continue;
+    vec3 seen = eye + ray*t.w/max(t.x, 1e-4); vec2 w = mix(1. - f, f, vec2(c)); fit += w.x*w.y*t.w*smoothstep(.6, .95, t.y/t.w)*(1. - smoothstep(.08, .18, max(abs(seen.z - ground(seen.xy)), .7*abs(seen.z - p.z))));
+  }
+  float edge = front.w < 0. ? 0. : 1. - smoothstep(0., 1.2 + .03*front.w, abs(distance(p, front.xyz) - front.w));
+  o.rgb = mix(o.rgb, mix(road.rgb, vec3(1), .75*edge)*o.a, fit*road.a*paved);
+}
 vec4 around(ivec2 here, int step) {
   ivec2 last = textureSize(found, 0) - 1; vec4 sum = vec4(0);
   for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { vec4 t = texelFetch(found, clamp(here + step*ivec2(x, y), ivec2(0), last), 0); sum += vec4(t.rgb*t.a, t.a); }
@@ -141,6 +157,7 @@ void main() {
   ivec2 here = ivec2(gl_FragCoord.xy); o = textureLod(picture, gl_FragCoord.xy/screen + jitter/2., 0.); vec4 own = texelFetch(found, here, 0), near = around(here, 1), wide = around(here, 2*grid + 1);
   vec3 smoothed = mix(wide.rgb, near.rgb, near.a), c = mix(smoothed, own.rgb, own.a*smoothstep(.5, .9, near.a));
   o.rgb = clamp(o.rgb + (c - .5)*2.*o.a*smoothstep(.4, .8, wide.a), 0., 1.);
+  if (paved > 0.) pave();
 }`];
 
 // Joins a picture with what the last ones showed of the same places. Each is drawn from a slightly different spot within a
@@ -388,6 +405,18 @@ export class Scene {
     return true;
   }
 
+  /** The road as a picture from above, which `road.py` packs: eight numbers, how high it lies and the picture. */
+  async pave(name, bytes) {
+    const [wide, high, x, y, cell, columns, rows, step] = new Float32Array(bytes, 0, 8), gl = this.gl, sharp = gl.getExtension('EXT_texture_filter_anisotropic');
+    const image = await createImageBitmap(new Blob([new Uint8Array(bytes, 32 + 4*columns*rows)], { type: 'image/avif' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }), street = this.streets.get(name); if (!street) return image.close();
+    const heights = new Float32Array(bytes, 32, columns*rows), laid = this.texture(gl.RGBA8, wide, high, gl.RGBA, gl.UNSIGNED_BYTE, null), level = this.texture(gl.R16F, columns, rows, gl.RED, gl.FLOAT, heights);
+    for (const key of ['MIN_FILTER', 'MAG_FILTER']) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_' + key], gl.LINEAR);
+    gl.bindTexture(gl.TEXTURE_2D, laid); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image); gl.generateMipmap(gl.TEXTURE_2D); image.close();
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    if (sharp) gl.texParameterf(gl.TEXTURE_2D, sharp.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    Object.assign(street, { laid, level, plot: { plot: ['4fv', [x, y, 1/(wide*cell), 1/(high*cell)]], rise: ['2fv', [1/(columns*step), 1/(rows*step)]], band: ['2fv', [heights.reduce((a, b) => Math.min(a, b)) - .01, heights.reduce((a, b) => Math.max(a, b)) + .01]] } });
+  }
+
   /** How the car filmed the street: its lens, and for every key frame the way from each thing, row by row, to the camera. */
   filmed({ centre, skew, scale, cropped, most, radius }, size, then) {
     const gl = this.gl, rows = then.length/KEYS/12, steps = radius.length - 1;
@@ -429,7 +458,7 @@ export class Scene {
   }
   remove(name) {
     const gl = this.gl, street = this.streets.get(name); if (!street) return;
-    for (const key of ['words', 'chunks', 'table', 'around', 'detail', 'far', 'finer']) gl.deleteTexture(street[key]?.array ?? street[key] ?? null);
+    for (const key of ['words', 'chunks', 'table', 'around', 'detail', 'far', 'finer', 'laid', 'level']) gl.deleteTexture(street[key]?.array ?? street[key] ?? null);
     gl.deleteBuffer(street.order); gl.deleteVertexArray(street.array); this.streets.delete(name);
   }
 
@@ -536,7 +565,8 @@ export class Scene {
       gl.bindVertexArray(null); gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[1]); this.use('CHOOSE', low, textures, more); whole();
       gl.viewport(0, 0, width, height); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[2]);
       this.use('DETAIL', camera, { ...textures, chosen: board.chosen, detail: street.detail, finer: street.finer ?? this.none }, { ...more, 'sharp[0]': ['1fv', street.sharp ?? new Float32Array(KEYS)] }); whole();
-      gl.enable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[3]); this.use('MIX', camera, { picture: board.picture, found: board.found }, { grid: ['1i', Math.max(1, Math.round(width/board.wide))] }); whole();
+      gl.enable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[3]); this.use('MIX', camera, { picture: board.picture, found: board.found, where: board.where, laid: street.laid ?? this.nothing, level: street.level ?? this.nothing },
+        { ...street.plot, grid: ['1i', Math.max(1, Math.round(width/board.wide))], paved: ['1f', +(real && !this.plain && !!street.laid)], front: ['4fv', wave ? [...wave.middle, wave.radius] : [0, 0, 0, -1]] }); whole();
     });
     const where = board?.where ?? this.nothing, far = this.parked ? Math.hypot(...this.parked.at.map((v, i) => v - camera.eye[i])) : 0;
     if (board) {

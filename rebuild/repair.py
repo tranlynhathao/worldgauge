@@ -78,7 +78,7 @@ def load(path: str) -> torch.jit.ScriptModule:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--weights", help="harmonizer_nontemporal.pt; without it the views are only enlarged")
-    parser.add_argument("--finer", required=True, help="RealESRGAN_x2plus.pth")
+    parser.add_argument("--finer", help="RealESRGAN_x2plus.pth; without it they stay as large as they are")
     parser.add_argument(
         "--views", type=Path, required=True, help="a folder of pictures; Harmonizer wants 1024 by 576"
     )
@@ -88,15 +88,16 @@ def main() -> None:
     part, parts = map(int, args.part.split("/"))
     paths = sorted(args.views.glob("[0-9]*.[jp][pn]g"))
     paths = paths[len(paths) * part // parts : len(paths) * (part + 1) // parts]
-    kept = ("small", "large") if args.weights else ("large",)
+    kept = [size for size, wanted in (("small", args.weights), ("large", args.finer)) if wanted]
     for size in kept:
         (args.out / size).mkdir(parents=True, exist_ok=True)
 
     repair = load(args.weights) if args.weights else None
     bent = args.views / "places.npy"  # of `worldgauge frames`: where the pixels of a straight picture are
     places = torch.from_numpy(np.load(bent))[None] if bent.exists() else None
-    finer = Network().eval()
-    finer.load_state_dict(torch.load(args.finer, map_location="cpu", weights_only=True)["params_ema"])
+    if args.finer:
+        finer = Network().eval()
+        finer.load_state_dict(torch.load(args.finer, map_location="cpu", weights_only=True)["params_ema"])
     for path in paths:
         start = time.time()
         view = torch.from_numpy(np.asarray(Image.open(path).convert("RGB")).copy()).permute(2, 0, 1)[None].float()
@@ -104,12 +105,12 @@ def main() -> None:
             small = view / 255
             if repair:
                 small = repair(view[:, :, None] / 127.5 - 1).reshape(view.shape).add(1).div(2).clamp(0, 1)
-            large = finer(small)
+            large = finer(small) if args.finer else small
             if places is not None:
                 large = functional.grid_sample(large, places, "bicubic", "border", align_corners=False)
-            large = large.clamp(0, 1)
-        for size, picture in zip(("large", "small"), (large, small)[: len(kept)], strict=False):
-            pixels = (picture[0] * 255).round().byte().permute(1, 2, 0).numpy()
+        for size in kept:
+            picture = {"small": small, "large": large}[size][0].clamp(0, 1)
+            pixels = (picture * 255).round().byte().permute(1, 2, 0).numpy()
             Image.fromarray(pixels).save(args.out / size / f"{path.stem}.jpg", quality=96, subsampling=0)
         print(path.stem, f"{time.time() - start:.0f} s", flush=True)
 

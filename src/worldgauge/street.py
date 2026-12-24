@@ -7,8 +7,11 @@ lens. Lengths are in metres, axes are those of the labels, and the origin is whe
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import io
+import json
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
+from itertools import islice, pairwise
 from pathlib import Path
 
 import numpy as np
@@ -101,21 +104,21 @@ class Street:
                 poses[i, :3, 3] -= self.origin if name else 0
         return poses
 
-    def draw(self, frame: int, camera: np.ndarray | None = None, *, far: bool = False, **options):
+    def draw(self, frame: int, camera: np.ndarray | None = None, *, lens=None, far: bool = False, **options):
         """The frame as the car films it, or as another camera would: height x width x 3, from 0 to 1. With `far`
         also how far away everything is, in metres."""
-        camera = self.camera(frame) if camera is None else camera
+        camera, lens = self.camera(frame) if camera is None else camera, lens or self.scene.camera
         poses = np.linalg.inv(camera) @ self.poses(frame, **options)
-        drawn = self.scene.camera.draw(*self.cloud.arrays(), poses, BLUR)
-        picture = drawn[..., :3] + (1 - drawn[..., 3:4]) * self.backdrop(camera)
+        drawn = lens.draw(*self.cloud.arrays(), poses, BLUR)
+        picture = drawn[..., :3] + (1 - drawn[..., 3:4]) * self.backdrop(camera, lens)
         if not far:
             return picture
         return picture, np.where(drawn[..., 3] > 0.5, drawn[..., 4] / np.maximum(drawn[..., 3], 1e-6), np.inf)
 
-    def backdrop(self, camera: np.ndarray) -> np.ndarray:
-        x, y = np.meshgrid(np.arange(WIDTH) + 0.5, np.arange(HEIGHT) + 0.5)
-        rays = self.scene.camera.rays(np.c_[x.ravel(), y.ravel()]) @ camera[:3, :3].T
-        return sample(self.around, rays).reshape(HEIGHT, WIDTH, 3)
+    def backdrop(self, camera: np.ndarray, lens: _core.Camera) -> np.ndarray:
+        x, y = np.meshgrid(np.arange(lens.width) + 0.5, np.arange(lens.height) + 0.5)
+        rays = lens.rays(np.c_[x.ravel(), y.ravel()]) @ camera[:3, :3].T
+        return sample(self.around, rays).reshape(*x.shape, 3)
 
 
 # ---------------------------------------------------------------- far away
@@ -140,7 +143,7 @@ def sample(around: np.ndarray, rays: np.ndarray) -> np.ndarray:
     return (row(top) * (1 - v) + row(top + 1) * v).astype(np.float32)
 
 
-def _spread(sums: np.ndarray, weights: np.ndarray, *, wraps: bool = False) -> np.ndarray:
+def spread(sums: np.ndarray, weights: np.ndarray, *, wraps: bool = False) -> np.ndarray:
     """The mean where something was seen; elsewhere it flows in from around, over ever coarser pictures."""
     high, wide = weights.shape[:2]
     known = sums / np.maximum(weights, 1e-9)
@@ -148,7 +151,7 @@ def _spread(sums: np.ndarray, weights: np.ndarray, *, wraps: bool = False) -> np
         return np.where(weights > 0, known, sums.sum((0, 1)) / max(weights.sum(), 1e-9))
     padded = [np.pad(a, ((0, high % 2), (0, wide % 2), (0, 0))) for a in (sums, weights)]
     half = lambda a: a.reshape(len(a) // 2, 2, a.shape[1] // 2, 2, -1).sum((1, 3))  # noqa: E731
-    coarse = _spread(*(half(a) for a in padded), wraps=wraps).repeat(2, 0).repeat(2, 1)[:high, :wide]
+    coarse = spread(*(half(a) for a in padded), wraps=wraps).repeat(2, 0).repeat(2, 1)[:high, :wide]
     for axis in (0, 1):  # soften the steps between the coarse pixels
         edge = np.pad(
             coarse, [(1, 1) if a == axis else (0, 0) for a in range(3)], mode="wrap" if wraps and axis else "edge"
@@ -213,16 +216,16 @@ def surroundings(
     ]
     totals = [ndimage.gaussian_filter(t, (0.6, 0.6, 0), mode=("nearest", "wrap", "wrap")) for t in totals]
     (sky_sums, sky_seen), (sums, seen) = (np.split(t, [3], 2) for t in (totals[0], 0.004 * totals[1]))
-    below = _spread(sums, seen, wraps=True)
+    below = spread(sums, seen, wraps=True)
     if not sky_seen.any():
         return below.astype(np.float32)
     up = 90 - (np.arange(high) + 0.5) / high * 180
-    whole = _spread(sky_sums, sky_seen, wraps=True)
+    whole = spread(sky_sums, sky_seen, wraps=True)
     haze = ndimage.gaussian_filter1d(whole[(up > 1) & (up < 8)].mean(0), high / 60, axis=0, mode="wrap")
     thick = ((up + 14) / 13).clip(0, 1)[:, None, None] ** 2
     below = below * (1 - 0.3 * thick) + 0.3 * haze * thick
     # Near the horizon the sky is only where it was seen. What a car always hid is like what is next to it.
-    share = _spread(sky_seen, sky_seen + seen / 0.004, wraps=True)
+    share = spread(sky_seen, sky_seen + seen / 0.004, wraps=True)
     share = np.maximum(((up - 4) / 6).clip(0, 1)[:, None, None], share)
     return (whole * share + below * (1 - share)).astype(np.float32)
 
@@ -339,6 +342,92 @@ def stood(scene: Scene) -> np.ndarray:
     right, down, ahead, place = poses.transpose(2, 0, 1)
     c, s = np.cos(RAISED), np.sin(RAISED)
     return np.hstack([place - place[0], right, -c * down - s * ahead, c * ahead - s * down])
+
+
+def unbent(wide: int, high: int) -> _core.Camera:
+    """That camera as a lens. The arc tangent is a polynomial here, right to a tenth of a pixel."""
+    focal, powers = high / 2 / np.tan(0.5), np.arange(1, 6)
+    reach = np.linspace(0, 1.3 * np.hypot(wide, high) / 2 / focal, 400)
+    angle = np.linalg.lstsq(reach[:, None] ** powers, np.arctan(reach), rcond=None)[0] / focal**powers
+    size = (float(wide), float(high))
+    return _core.Camera((wide / 2, high / 2), (0.0, *angle), (1.0, 0.0, 0.0), size, 1.0, (0.0, 0.0), (wide, high))
+
+
+@dataclass
+class View:
+    """What the street should look like through some camera at one frame."""
+
+    frame: int
+    pose: np.ndarray  # from the camera to the street
+    lens: _core.Camera
+    picture: np.ndarray  # height x width x 3, from 0 to 255
+
+    @classmethod
+    def straight(cls, frame: int, pose: np.ndarray, picture: np.ndarray) -> View:
+        return cls(frame, pose, unbent(picture.shape[1], picture.shape[0]), picture)
+
+    def clear(self, street: Street) -> np.ndarray:
+        """Where it shows the street, and not the car that films it."""
+        if self.lens is street.scene.camera:
+            return ~street.bonnet
+        high, wide = self.picture.shape[:2]
+        if np.linalg.norm(self.pose[:3, 3] - street.camera(self.frame)[:3, 3]) > 0.05:
+            return np.ones((high, wide), bool)
+        x, y = ((straight(street.scene, wide, high) + 1) * (WIDTH / 2, HEIGHT / 2)).astype(int).transpose(2, 0, 1)
+        return ~street.bonnet[y.clip(0, HEIGHT - 1), x.clip(0, WIDTH - 1)]
+
+
+def views(path: Path, every: int = 1) -> Iterator[View]:
+    """Pictures that cameras without bend took, one radian high, and where these stood: as `rebuild/film.py` packs
+    them, one for every frame, or in a folder and named after their frames."""
+    from PIL import Image
+
+    if path.is_dir():
+        files = sorted(path.glob("[0-9]*.jpg"))
+        frames, given = [int(f.stem[:3]) for f in files], [f.read_bytes() for f in files]
+        stood = np.array(json.loads((path / "stood.json").read_text())).reshape(-1, 4, 3)
+        turns = stood[:, 1:].transpose(0, 2, 1)
+    else:
+        data = path.read_bytes()
+        frames = range(int(np.frombuffer(data, "<u4", 1)[0]))
+        count = len(frames)
+        stood = np.frombuffer(data, "<f4", 12 * count, 12).reshape(count, 4, 3).astype(float)
+        turns = stood[:, 1:]
+        ends = 12 + 52 * count + np.cumsum([0, *np.frombuffer(data, "<u4", count, 12 + 48 * count)])
+        given = [data[start:end] for start, end in pairwise(ends)]
+    for frame, place, turn, picture in islice(zip(frames, stood[:, 0], turns, given, strict=True), 0, None, every):
+        pose = np.eye(4)
+        pose[:3, :3], pose[:3, 3] = turn * (1, -1, 1), place  # its axes are right, up and ahead
+        yield View.straight(frame, pose, np.asarray(Image.open(io.BytesIO(picture)).convert("RGB")))
+
+
+def lookouts(street: Street, chosen: Mapping[str, Sequence[int]]) -> list[tuple[int, np.ndarray]]:
+    """Where the viewer's camera goes when somebody turns it or chooses one of these road users, which should be in
+    plain view at these frames: frames, all of them even, and poses."""
+
+    def behind(aim: np.ndarray, yaw: float, away: float, pitch: float = 0.145) -> np.ndarray:
+        pose = np.eye(4)
+        ahead = np.array([np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), -np.sin(pitch)])
+        right = np.array([np.sin(yaw), -np.cos(yaw), 0])
+        pose[:3, :3], pose[:3, 3] = np.c_[right, np.cross(ahead, right), ahead], aim - away * ahead
+        return pose
+
+    def car(frame: int) -> tuple[np.ndarray, float, float]:
+        pose = street.camera(frame)
+        ahead = pose[:3, 2]
+        return pose[:3, 3], float(np.arctan2(ahead[1], ahead[0])), float(np.arcsin(-ahead[2]))
+
+    found = []
+    for frame in range(0, FRAMES, 12):
+        eye, yaw, pitch = car(frame)
+        aim = eye + np.array([3.5 * np.cos(yaw), 3.5 * np.sin(yaw), -0.45])
+        found += [(frame, behind(aim, yaw + turn, 11.5)) for turn in (-1.0, -0.5, 0.5, 1.0)]
+        found += [(frame, behind(eye, yaw + turn, 0, pitch - RAISED)) for turn in (-0.7, 0.7)]
+    for key, frames in chosen.items():
+        for frame in sorted({2 * round(f / 2) for f in np.linspace(min(frames), max(frames), 6)}):
+            if (own := next((o for o in street.objects(frame) if o.id == key), None)) is not None:
+                found.append((frame, behind(own.pose[:3, 3], car(frame)[1], 8)))
+    return sorted(found, key=lambda v: v[0])
 
 
 def classes(frames: Mapping[int, np.ndarray]) -> np.ndarray:
@@ -512,7 +601,7 @@ def pave(
     there = best > 0
     x, y = ((np.indices(shape).reshape(2, -1).T + 0.5 + low) * cell).T
     off = _from_path(np.c_[x, y], path).reshape(shape)
-    filled = _spread(known.reshape(*shape, 4) * best[..., None], best[..., None])
+    filled = spread(known.reshape(*shape, 4) * best[..., None], best[..., None])
     height = ndimage.gaussian_filter(filled[..., 0], 4)
     laid = (off >= ring[0]) & (off < ring[1])
     unsure = laid & (off >= 5) & ~ndimage.binary_closing(there, iterations=3)
@@ -740,34 +829,34 @@ def build(
 
 
 def fit(
-    street: Street, frames: Mapping[int, np.ndarray], steps: int, *, seed: int = 0, tell=lambda *_: None
+    street: Street,
+    frames: Mapping[int, np.ndarray],
+    steps: int,
+    *,
+    views: Sequence[View] = (),
+    seed: int = 0,
+    tell=lambda *_: None,
 ) -> None:
-    """Moves, turns, stretches and paints the Gaussians until the street looks like these frames of the video."""
+    """Moves, turns, stretches and paints the Gaussians until the street looks like these frames of the video, and
+    from elsewhere like the views."""
     from scipy import ndimage
 
-    camera, rng = street.scene.camera, np.random.default_rng(seed)
-    open_road = ~street.bonnet
+    rng = np.random.default_rng(seed)
     brief = [i for i, (_, key) in enumerate(street.things) if key >= 0]
-    ready = {}
-    for frame, picture in frames.items():
-        pose = street.camera(frame)
-        weight, shown = (
-            open_road.astype(np.float32),
-            {int(np.flatnonzero(frame == KEYS)[0])} if frame in KEYS else set(),
-        )
+    ready = []
+    for view in (*(View(f, street.camera(f), street.scene.camera, v) for f, v in frames.items()), *views):
+        weight, frame, away = view.clear(street).astype(np.float32), view.frame, np.linalg.inv(view.pose)
+        shown = {int(np.flatnonzero(frame == KEYS)[0])} if frame in KEYS else set()
         if not shown:  # between key frames, what is only there for a moment stands elsewhere: do not learn from it
             after = int(np.searchsorted(KEYS, frame))
             only = np.isin(street.cloud.thing, brief)
-            poses = np.linalg.inv(pose) @ street.poses(frame, shown={after - 1, after})
-            cover = (
-                camera.draw(*street.cloud[only].arrays(), poses, BLUR)[..., 3]
-                if only.any()
-                else np.zeros_like(weight)
-            )
-            weight[ndimage.binary_dilation(cover > 0.02, iterations=8)] = 0
-        poses = np.linalg.inv(pose) @ street.poses(frame, shown=shown)
-        ready[frame] = (poses, (picture / 255).astype(np.float32), weight, street.backdrop(pose))
-    order = list(ready)
+            if only.any():
+                poses = away @ street.poses(frame, shown={after - 1, after})
+                cover = view.lens.draw(*street.cloud[only].arrays(), poses, BLUR)[..., 3]
+                weight[ndimage.binary_dilation(cover > 0.02, iterations=8)] = 0
+        behind = (street.backdrop(view.pose, view.lens).clip(0, 1) * 255).round().astype(np.uint8)
+        ready.append((view.lens, away @ street.poses(frame, shown=shown), view.picture, weight, behind))
+    order = np.arange(len(ready))
     # Road users have their shape from their labels and their colours straight from the picture.
     named, first = np.array([bool(name) for name, _ in street.things]), street.cloud
     left_of_first = np.arange(len(first))
@@ -776,8 +865,8 @@ def fit(
     def thin(least: float) -> None:
         """Leaves out what hardly shows in any frame, but not the sides of road users that nobody saw."""
         most = np.zeros(len(street.cloud), np.float32)
-        for poses, *_ in ready.values():
-            np.maximum(most, learner.parts(camera, poses, BLUR), out=most)
+        for lens, poses, *_ in ready:
+            np.maximum(most, learner.parts(lens, poses, BLUR), out=most)
         whole = np.array([bool(name) and key < 0 for name, key in street.things])[street.cloud.thing]
         left = street.laid | whole | (most > least)
         learner.keep(left)
@@ -790,14 +879,14 @@ def fit(
             thin(LEAST)
         if step % len(order) == 0:
             rng.shuffle(order)
-        poses, picture, weight, behind = ready[order[step % len(order)]]
+        lens, poses, picture, weight, behind = ready[order[step % len(order)]]
         slow = 0.1 ** (step / steps)
         error = learner.step(
-            camera,
+            lens,
             poses,
-            picture,
+            picture / np.float32(255),
             weight,
-            behind,
+            behind / np.float32(255),
             [1.5e-4 * slow, 2e-3 * slow, 5e-3 * slow, 0.03, 4e-3 * slow],
             BLUR,
         )
@@ -816,6 +905,12 @@ def likeness(street: Street, frames: Mapping[int, np.ndarray]) -> dict[int, floa
     """How close the street comes to frames of the video, as the peak signal-to-noise ratio in dB."""
     error = lambda f: ((street.draw(f).clip(0, 1) - frames[f] / 255) ** 2)[~street.bonnet].mean()  # noqa: E731
     return {f: float(-10 * np.log10(error(f))) for f in frames}
+
+
+def alike(street: Street, view: View) -> float:
+    """The same from elsewhere."""
+    error = (street.draw(view.frame, view.pose, lens=view.lens).clip(0, 1) - view.picture / 255) ** 2
+    return float(-10 * np.log10(error[view.clear(street)].mean()))
 
 
 # ---------------------------------------------------------------- for the web

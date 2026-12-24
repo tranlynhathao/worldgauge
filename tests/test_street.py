@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -150,11 +151,67 @@ def test_the_light_of_the_frames_is_evened_out():
     assert np.ptp(around[2:28]) < 0.02
 
 
+class Elsewhere(Drive):
+    """The same world for a camera that stands at one place, given from where the car's camera was at first."""
+
+    def __init__(self, pose: np.ndarray, lens):
+        super().__init__()
+        self.pose, self.camera = pose.copy(), lens
+        self.pose[:3, 3] += Drive.camera_pose(self, 0)[:3, 3]
+
+    def camera_pose(self, _: int) -> np.ndarray:
+        return self.pose
+
+    def picture(self, frame: int) -> np.ndarray:
+        high, wide = self.camera.height, self.camera.width
+        x, y = np.meshgrid(np.arange(wide) + 0.5, np.arange(high) + 0.5)
+        colour = self.paint(frame, np.c_[x.ravel(), y.ravel()])[1].reshape(high, wide, 3)
+        return (colour * 255).round().astype(np.uint8)
+
+
 def test_fitting_brings_it_closer(built):
     world, frames = built
-    fitted = replace(world)
-    street.fit(fitted, {f: v for f, v in frames.items() if f != 45}, 15)
+    fitted, higher, lens = replace(world), world.camera(45), street.unbent(768, 432)
+    higher[:3, 3] += (-2, 0.5, 1)
+    view = street.View(45, higher, lens, Elsewhere(higher, lens).picture(45))
+    street.fit(fitted, {f: v for f, v in frames.items() if f != 45}, 18, views=[view])
     assert street.likeness(fitted, {45: frames[45]})[45] > street.likeness(world, {45: frames[45]})[45]
+    assert street.alike(fitted, view) > street.alike(world, view)
+
+
+def test_a_film_shows_what_a_camera_without_bend_sees(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.syspath_prepend(WEB.parent / "rebuild")
+    monkeypatch.delitem(sys.modules, "film", raising=False)
+    import film
+
+    drive, frame = Drive(), 40
+    places = (street.straight(drive, 1024, 576).reshape(-1, 2) + 1) * (WIDTH / 2, HEIGHT / 2)
+    picture = drive.paint(frame, places)[1].reshape(576, 1024, 3)
+    Image.fromarray((picture * 255).round().astype(np.uint8)).save(tmp_path / "000.png")
+    (tmp_path / "stood.json").write_text(json.dumps(street.stood(drive)[[frame]].tolist()))
+    film.main(str(tmp_path), str(tmp_path / "stood.json"), str(tmp_path / "film"))
+    [packed] = street.views(tmp_path / "film")
+    (tmp_path / "000.jpg").write_bytes((tmp_path / "000.png").read_bytes())
+    [single] = street.views(tmp_path)
+    for view in (packed, single):
+        there = Elsewhere(view.pose, view.lens).picture(frame) / 255
+        assert np.abs(there - view.picture / 255).mean() < 0.01
+
+
+def test_the_viewer_is_photographed_where_it_looks_at_somebody(built):
+    world, _ = built
+    found = street.lookouts(world, {"walker": [20, 70]})
+    assert all(frame % 2 == 0 for frame, _ in found) and len(found) == 11 * 6 + 6
+    lens, walkers = street.unbent(1024, 576), []
+    for frame, pose in found:
+        assert np.allclose(pose[:3, :3].T @ pose[:3, :3], np.eye(3)) and np.linalg.det(pose[:3, :3]) > 0.99
+        walker = next(o for o in world.objects(frame) if o.id == "walker").pose[:3, 3]
+        seen = pose[:3, :3].T @ (walker - pose[:3, 3])
+        if abs(np.linalg.norm(seen) - 8) < 1e-6:
+            walkers.append(lens.project(seen[None])[0])
+    np.testing.assert_allclose(walkers, [[512, 288]] * 6, atol=0.1)
 
 
 def test_with_what_is_left_over_a_packed_street_is_the_video(built):
