@@ -593,7 +593,7 @@ def _post(
     across = across[:, best]
     along = pixels[np.arange(len(pixels))[:, None], (across[seen, None] + np.arange(-8, 9)).round().astype(int)]
     colour = np.median(along[:, 7:10].reshape(-1, 3), 0)
-    like = np.median(np.linalg.norm(along - colour, axis=-1), 0) < 0.6 * clear[best]
+    like = np.median(np.linalg.norm(along - colour, axis=-1), 0) < 0.5 * clear[best]
     half = np.clip(0.005 * like.sum(), 0.02, 0.1)
     columns = np.linspace(-1, 1, max(3, round(half / 0.0075))) * half
     where = (across - len(steps) // 2)[:, None] * 0.01 + columns
