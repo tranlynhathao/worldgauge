@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.11,<3.15"
 # dependencies = ["av==19.1.0", "numpy==2.3.5", "pillow==12.2.0"]
 # ///
 """Pack pictures of one street for the viewer, with what `photograph.mjs` wrote about each of them.
@@ -8,9 +8,9 @@
 
 A film starts with "WGFM", the length of the text that follows, and that text, in JSON: the size of the pictures,
 the size and the length of the map, and for each picture the frame it belongs to, its length, and where it was
-taken from (the place, then the camera's right, up and ahead). After it come the map and the pictures. The map holds
-how far away things are, 8 pictures to a row: 1 to 254 for 1 m to 400 m in even steps of its logarithm, 255 for the
-sky, and 0 where the edge of something is.
+taken from (the place, then the camera's right, up and ahead). After it come the map and the pictures. The map
+holds how far away things are, 8 pictures to a row: 1 to 254 for 1 m to 400 m in even steps of its logarithm, 255
+for the sky, and 0 where the edge of something is.
 
 Pictures that follow each other are packed as a video in H.264, which phones and computers decode in hardware. The
 text then has the name of the codec, and says how many pictures there are from one that can be read alone to the
