@@ -304,3 +304,4 @@ def test_a_straight_picture_has_every_place_where_the_lens_saw_it():
     seen = drive.camera.project((drive.camera_pose(0)[:3, 3] + eye + away) @ back[:3, :3].T + back[:3, 3])
     found = (places[y.astype(int), x.astype(int)] + 1) * (WIDTH / 2, HEIGHT / 2)
     np.testing.assert_allclose(found, seen, atol=3)  # a pixel of this picture is about two of the video's
+    assert np.abs(places).max() < 1  # the video fills all of it

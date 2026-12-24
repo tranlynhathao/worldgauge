@@ -11,8 +11,8 @@ const level = look => !look ? 'found' : look.drawn >= .75 ? 'found' : look.drawn
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v)), smooth = t => { t = clamp(t, 0, 1); return t*t*(3 - 2*t); };
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, small = matchMedia('(max-width: 860px)').matches;
 // How each camera hangs: metres behind what it looks at, how far that is ahead of the car, and the angle down. The one that
-// follows stays low, close to where the video was filmed from.
-const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, drive: { away: 0, ahead: 0, pitch: 0, low: 0 }, above: { away: 34, ahead: 11, pitch: 1.2, low: -1 } };
+// follows stays low, close to where the video was filmed from. The driver looks up as far as the video needs to fill the view.
+const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, drive: { away: 0, ahead: 0, pitch: -.175, low: 0 }, above: { away: 34, ahead: 11, pitch: 1.2, low: -1 } };
 
 // What the viewer adds to a weather: a glow around its lamps, the beams of the car, and what falls.
 const AIR = { Night: { glow: .9, beam: 1 }, Foggy: { glow: .25, beam: .3 }, Rainy: { glow: .35, beam: .4, rain: true }, Snowy: { glow: .3, beam: .3, snow: true } };

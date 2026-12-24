@@ -18,6 +18,7 @@ from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Object, Scene
 
 KEYS = np.linspace(0, FRAMES - 1, 18).round().astype(int)  # the frames that the network is given
 WIDE, HIGH = 784, 448  # and their size, cut out of the middle of a picture 815 pixels wide
+RAISED = 0.175  # radians by which the driver looks up: the lens sees 46 degrees up, but only 19 down
 SHAPELESS = ("Person", "Rider")  # their shape changes from frame to frame
 
 BLUR = 0.3  # square pixels that every Gaussian is widened by
@@ -326,16 +327,18 @@ def straight(scene: Scene, wide: int, high: int) -> np.ndarray:
     """Where a camera without the bend of the lens, one radian high, finds its pixels in a frame of the video, from
     -1 to 1 across and down: `high` x `wide` x 2."""
     y, x = (np.mgrid[:high, :wide] + 0.5) * (2 * np.tan(0.5) / high)
-    rays = np.stack([x - x.mean(), y - y.mean(), np.ones_like(x)], -1)
-    places = scene.camera.project(rays.reshape(-1, 3)) / (WIDTH / 2, HEIGHT / 2) - 1
+    rays = np.stack([x - x.mean(), y - y.mean(), np.ones_like(x)], -1).reshape(-1, 3)
+    c, s = np.cos(RAISED), np.sin(RAISED)
+    places = scene.camera.project(rays @ [[1, 0, 0], [0, c, s], [0, -s, c]]) / (WIDTH / 2, HEIGHT / 2) - 1
     return places.reshape(high, wide, 2).astype(np.float32)
 
 
 def stood(scene: Scene) -> np.ndarray:
-    """Where the camera was in every frame, and which way its right, its up and its ahead pointed: 121 x 12."""
+    """Where that camera is in every frame, and which way its right, its up and its ahead point: 121 x 12."""
     poses = np.stack([scene.camera_pose(f)[:3] for f in range(FRAMES)])
-    axes = poses[:, :, :3].transpose(0, 2, 1) * np.array([1, -1, 1])[:, None]
-    return np.hstack([poses[:, :, 3] - poses[0, :, 3], axes.reshape(-1, 9)])
+    right, down, ahead, place = poses.transpose(2, 0, 1)
+    c, s = np.cos(RAISED), np.sin(RAISED)
+    return np.hstack([place - place[0], right, -c * down - s * ahead, c * ahead - s * down])
 
 
 def classes(frames: Mapping[int, np.ndarray]) -> np.ndarray:

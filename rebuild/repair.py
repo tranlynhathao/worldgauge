@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.11,<3.14"
 # dependencies = ["numpy==2.3.5", "pillow==12.2.0", "torch==2.8.0"]
 # [tool.uv.sources]
 # torch = { index = "cpu" }
