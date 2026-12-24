@@ -66,7 +66,7 @@ def _sample(args: argparse.Namespace) -> None:
     archive.save_index((e for s in kept for e in sorted(sets[s], key=lambda e: e.name)), args.out)
 
 
-def _part(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video, Path]:
+def _wanted(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video, Path]:
     """The videos of one stretch of road, or a share of the whole sample."""
     part, parts = args.part
     return _videos(args, store) if args.clip else store.videos(archive.load_index(args.sample)[part - 1 :: parts])
@@ -77,7 +77,7 @@ def _detect(args: argparse.Namespace) -> None:
     store, detector = cosmos.Store(args.data), detect.Detector(args.model)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w") as out:
-        for video, path in _part(args, store).items():
+        for video, path in _wanted(args, store).items():
             started, scene = time.monotonic(), store.scene(video.clip, video.chunk)
             for i, frame in detect.frames(path, range(args.every // 2, FRAMES, args.every)):
                 kinds = {o.id: o.kind for o in scene.objects(i)}
@@ -230,7 +230,7 @@ def _segment(args: argparse.Namespace) -> None:
     from PIL import Image
 
     store, segment = cosmos.Store(args.data), overlap.Segmenter()
-    for video, path in _part(args, store).items():
+    for video, path in _wanted(args, store).items():
         folder = args.out / str(video)
         folder.mkdir(parents=True, exist_ok=True)
         for i, frame in detect.frames(path, range(args.every // 2, FRAMES, args.every)):
