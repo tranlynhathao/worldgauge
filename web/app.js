@@ -1,5 +1,5 @@
 import { Scene, load } from './street.js';
-import { Shots } from './shots.js';
+import { Shots, pieces } from './shots.js';
 import { Lens, corners, edges, walker, rider } from './shapes.js';
 
 const $ = id => document.getElementById(id);
@@ -263,7 +263,7 @@ async function start() {
       if (!scene.streets.has(weather)) {
         const exact = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, image = (end, options) => get(folder + weather + end, 'blob').then(blob => createImageBitmap(blob, options));
         wait(0); const [pack, sky, detail, far] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null)]);
-        if (mine !== turn) return; scene.add(weather, pack, sky, detail, far); if (!small) sharpen(weather).catch(error => console.warn(error));
+        if (mine !== turn) return; scene.add(weather, pack, sky, detail, far);
       }
     } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }
     $('wait').textContent = ''; if (weather === state.weather) return;
@@ -274,15 +274,11 @@ async function start() {
 
   /** Fetches the finer layer of a street, frame by frame: first the size of each, then the pictures. */
   async function sharpen(weather) {
-    const reply = await fetch(folder + weather + '.fine'); if (!reply.ok) return; const reader = reply.body.getReader(); let left = new Uint8Array(0);
-    const take = async count => {
-      const parts = [left]; let have = left.length; while (have < count) { const { done, value } = await reader.read(); if (done) throw new Error('A finer layer ends too early'); parts.push(value); have += value.length; }
-      const all = new Uint8Array(have); let at = 0; for (const part of parts) { all.set(part, at); at += part.length; } left = all.slice(count); return all.slice(0, count);
-    };
-    const sizes = new Uint32Array((await take(4*KEYS.length)).buffer);
+    const reply = await fetch(folder + weather + '.fine'); if (!reply.ok) return;
+    const take = pieces(reply), sizes = new Uint32Array((await take(4*KEYS.length)).buffer);
     for (let k = 0; k < KEYS.length; k++) {
       const image = await createImageBitmap(new Blob([await take(sizes[k])], { type: 'image/webp' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }), there = scene.sharpen(weather, k, image);
-      image.close(); if (!there) return reader.cancel(); dirty = true;
+      image.close(); if (!there) return take.stop(); dirty = true;
     }
   }
 
@@ -339,7 +335,7 @@ async function start() {
     play(true); const wait = setTimeout(() => { Object.assign(state, { mode: 'follow', pull: 1.2 }); refresh(); }, 1800);
     for (const event of ['pointerdown', 'keydown', 'wheel', 'click', 'input']) addEventListener(event, () => clearTimeout(wait), { once: true, capture: true });
   }
-  let before = performance.now(), slow = 0, quick = 0, still = 0; going = true;
+  let before = performance.now(), slow = 0, quick = 0, still = 0, bare = 0, sorted = 0, owed = false; going = true;
   requestAnimationFrame(function loop(time) {
     requestAnimationFrame(loop); const passed = time - before, seconds = clamp(passed/1000, 0, .1); before = time;
     const next = scene.shot?.whole ? able.lean : able.full, quiet = !state.playing && still > 8, was = rests ? 1 : now.sharp; if (next !== now) { now = next; slow = quick = 0; }
@@ -354,11 +350,16 @@ async function start() {
     const old = camera; camera = move(seconds); bounce(seconds);
     if (old && camera.eye.concat(camera.ahead).some((v, i) => Math.abs(v - old.eye.concat(old.ahead)[i]) > 2e-4)) dirty = true;
     // Once nothing moves any more, some more pictures are joined to a better one.
-    const moved = dirty; still = moved ? 0 : fresh ? Math.min(still, 24) : still + 1; if (still > 48) return; dirty = fresh = false;
+    const names = wave ? [wave.from, state.weather] : [state.weather], moved = dirty; still = moved ? 0 : fresh ? Math.min(still, 24) : still + 1; if (still > 48) return; dirty = fresh = false;
     if (moved) {
       for (let row = 1; row <= stage.objects.length; row++) places.set(pose(row) ?? new Float32Array(12), row*12);
-      const names = wave ? [wave.from, state.weather] : [state.weather]; names.forEach(arrange); scene.moved(places); late = !scene.order(names, camera);
+      names.forEach(arrange); scene.moved(places); owed = true;
     }
+    // Where repaired pictures show everything, the Gaussians only tell how far away it is, and an order that is a little old will do.
+    if (owed && (!moved || !scene.shot?.whole || time - sorted > 300)) { owed = false; sorted = time; late = !scene.order(names, camera); }
+    // The finer layer of a street comes once the street itself is seen, and not while the camera only draws back from the driver's seat.
+    bare = scene.shot?.whole ? 0 : bare + seconds; const street = scene.streets.get(state.weather);
+    if (!small && street && !street.finest && bare > (state.pull < 2 ? 4 : .5)) { street.finest = true; sharpen(state.weather).catch(error => console.warn(error)); }
     // From behind the car the repaired pictures are shown; the further one looks around, the more of the street in 3D itself.
     const shots = view.away < 3 ? films.inside : films.behind, shot = state.mode !== 'above' && state.look === 'picture' && !wave && shots.name === state.weather ? shots.at(state.at, state.playing) : null, want = shot ? shots.fits(shot, camera) : 0;
     shots.shown += (want - shots.shown)*(1 - Math.exp(-seconds*8)); if (Math.abs(want - shots.shown) > .004) dirty = true; else shots.shown = want;
