@@ -17,7 +17,9 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(400px, 28vw, 4
 header { position: absolute; inset: 0 0 auto; padding: 24px 28px 70px; pointer-events: none; background: linear-gradient(#000b, #0000); }
 h1 { font: 600 clamp(34px, 4vw, 54px)/1 "Barlow Condensed", Barlow, sans-serif; margin: 0 0 8px; }
 header p { margin: 0; max-width: 54ch; font-size: 17px; line-height: 1.4; font-weight: 500; text-wrap: pretty; }
-#street { pointer-events: auto; font: inherit; font-weight: 600; color: #fff; background: #0e1114cc; border: 1px solid #fff5; border-radius: 8px; min-height: 44px; padding: 4px 10px; margin-top: 12px; max-width: 100%; }
+#street { appearance: none; -webkit-appearance: none; pointer-events: auto; font: inherit; font-weight: 600; color: #fff; border: 1px solid #fff5; border-radius: 10px; min-height: 44px; padding: 4px 42px 4px 14px; margin-top: 12px; max-width: 100%; text-overflow: ellipsis; cursor: pointer;
+  background: #0e1114cc url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 5.8 5 5 5-5'/%3E%3C/svg%3E") right 14px center/16px no-repeat; }
+#street:hover { border-color: #fffa; }
 #street option { color: #15181b; background: #fff; }
 #wait { position: absolute; inset: auto 0 45%; text-align: center; font-size: 20px; font-weight: 600; margin: 0; pointer-events: none; text-shadow: 0 1px 6px #000a; font-variant-numeric: tabular-nums; }
 #wait:empty { display: none; }
@@ -35,8 +37,9 @@ button { font: inherit; font-weight: 600; color: inherit; background: none; bord
 .choice [aria-checked=true], .choice [aria-checked=true]:hover { background: #fff; color: #15181b; font-weight: 600; }
 .bar { display: flex; gap: 10px; align-items: center; width: 100%; }
 #play { flex: none; width: 50px; height: 50px; padding: 0; display: grid; place-items: center; border-radius: 11px; background: #fff; color: #15181b; }
-#play::before { content: ""; border: solid transparent; border-width: 9px 0 9px 15px; border-left-color: currentColor; margin-left: 4px; }
-#play.on::before { border: solid currentColor; border-width: 0 5px; width: 16px; height: 17px; margin: 0; }
+#play::before { content: ""; width: 26px; height: 26px; background: currentColor; -webkit-mask: var(--icon) center/contain no-repeat; mask: var(--icon) center/contain no-repeat;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7.5 5.3v13.4a1.2 1.2 0 0 0 1.8 1l11-6.7a1.2 1.2 0 0 0 0-2l-11-6.7a1.2 1.2 0 0 0-1.8 1z'/%3E%3C/svg%3E"); }
+#play.on::before { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='5.6' y='4.5' width='4.8' height='15' rx='1.3'/%3E%3Crect x='13.6' y='4.5' width='4.8' height='15' rx='1.3'/%3E%3C/svg%3E"); }
 #time { flex: 1; min-width: 80px; accent-color: #fff; height: 28px; filter: drop-shadow(0 0 3px #000a); }
 #steer { display: none; width: 100%; justify-content: space-between; pointer-events: none; }
 .pair { display: flex; gap: 8px; max-width: 100%; overflow-x: auto; scrollbar-width: none; } .pair .choice { flex: none; }
