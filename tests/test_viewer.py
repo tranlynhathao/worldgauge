@@ -34,11 +34,17 @@ const { Shots } = await import(process.argv[1]), gl = new Proxy({}, { get: () =>
 const shots = new Shots(gl, () => {}, { turn: [.1, .4], away: [2, 7] });
 await shots.load('noon', 'data:application/octet-stream;base64,' + readFileSync(0, 'utf8'));
 const { fit, stood, parts } = shots;
-const camera = (x, turn) => ({ eye: [x, 2, 3], ahead: [Math.cos(turn), Math.sin(turn), 0] });
+const camera = (x, turn, down = 0) => ({ eye: [x, 2, 3], focal: 410/Math.tan(.5),
+  side: [Math.sin(turn), -Math.cos(turn), 0],
+  ahead: [Math.cos(turn)*Math.cos(down), Math.sin(turn)*Math.cos(down), -Math.sin(down)],
+  up: [Math.cos(turn)*Math.sin(down), Math.sin(turn)*Math.sin(down), Math.cos(down)] });
 const cameras = [[1.5, 0], [6, 0], [9, 0], [1.5, .2], [1.5, .5]];
 const shown = cameras.map(c => shots.fits({ stood, part: .5 }, camera(...c)));
-const eyes = stood.map(s => [...s.eye]), sizes = parts.map(p => p.size);
-console.log(JSON.stringify({ fit, eyes, turn: [...stood[0].turn], sizes, shown }));
+const eyes = stood.map(s => [...s.eye]), sizes = parts.map(p => p.size), size = { width: 1000, height: 800 };
+const views = [[1.5, 0, 0], [.5, 0, 0], [1.5, .3, 0], [1.5, 0, .11], [1.5, 0, .11, .12]];
+const covered = views.map(([x, turn, down, hidden]) =>
+  shots.covers({ stood, fit }, camera(x, turn, down), size, hidden));
+console.log(JSON.stringify({ fit, eyes, turn: [...stood[0].turn], sizes, shown, covered }));
 """
 
 
@@ -101,3 +107,5 @@ def test_the_viewer_reads_a_film_and_knows_who_it_is_for(tmp_path, monkeypatch):
     np.testing.assert_array_equal(np.reshape(read["turn"], (3, 3)).T, axes)
     here, near, far, turned, away = read["shown"]
     assert here == 1 and 0 < near < 1 and far == 0 and 0 < turned < 1 and away == 0
+    # Between the two, behind both, looking aside, and looking down without and with buttons over what is missing.
+    assert read["covered"] == [True, False, False, False, True]

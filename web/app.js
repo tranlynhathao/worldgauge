@@ -38,7 +38,7 @@ async function start() {
 
   const scene = new Scene($('world')), raw = new URLSearchParams(location.search).has('raw'), lens = new Lens(stage.lens, stage.size);
   // Two films of every weather: what the driver sees, which is the video, and repaired views from behind the car.
-  const films = Object.fromEntries([['inside', { turn: [2, 3], away: [.3, 1.6] }], ['behind', { turn: [.1, .4], away: [2, 7] }]].map(([end, most]) => [end, new Shots(scene.gl, () => { dirty = true; }, most)]));
+  const films = Object.fromEntries([['inside', { turn: [2, 3], away: [.3, 1.6] }], ['behind', { turn: [.15, .45], away: [2, 7] }]].map(([end, most]) => [end, new Shots(scene.gl, () => { dirty = true; }, most)]));
   scene.wheels('car.gz').then(() => { dirty = true; }, () => {});   // without it the street is still there
   const way = Array.from({ length: 14 }, (_, i) => { const m = pose(0, i*last/13); return [m[3], m[7]]; }), beyond = (a, b, far) => { const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return b.map((v, k) => v + (v - a[k])/long*far); };
   scene.way.set([beyond(way[1], way[0], 9), ...way, beyond(way[12], way[13], 45)].flat());
@@ -51,7 +51,9 @@ async function start() {
   }));
   const places = new Float32Array((stage.objects.length + 1)*12); places.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
   const gone = o => level(o.asked[state.weather]) === 'gone';
-  let wave = null, sharp = 1, dirty = true, camera = null;
+  let wave = null, dirty = true, camera = null;
+  let pace = 34, going = false;   // milliseconds from one picture of the screen to the next, measured while nothing is drawn yet
+  requestAnimationFrame(function tick(last) { if (!going) requestAnimationFrame(time => { pace = Math.min(pace, time - last); tick(time); }); });
 
   // The points that the real car's LiDAR measured on every road user, in the frame of its box.
   const dots = new Map();
@@ -94,7 +96,7 @@ async function start() {
 
   // ------------------------------------------------------------ the camera
 
-  const view = { ...CAMERAS[state.mode], yaw: 0, tilt: 0, aim: null };
+  const view = { ...CAMERAS[state.mode], yaw: 0, tilt: 0, aim: null, off: [0, 0, 0], to: null, drop: 0 };
   /** The car, moved sideways if somebody steers it. */
   function car() {
     const c = pose(0), heading = Math.atan2(c[6], c[2]);
@@ -108,15 +110,19 @@ async function start() {
     if (chosen && state.mode !== 'drive') { view.away += (8*state.zoom - view.away)*near; view.ahead += (0 - view.ahead)*near; }
     view.yaw += (state.yaw - view.yaw)*(1 - Math.exp(-seconds*14)); view.tilt += (state.tilt - view.tilt)*(1 - Math.exp(-seconds*14));
     const ahead = [Math.cos(me.heading), Math.sin(me.heading)];
-    const aim = chosen && state.mode !== 'drive' ? [chosen[3], chosen[7], chosen[11]] : [me.at[0] + ahead[0]*view.ahead, me.at[1] + ahead[1]*view.ahead, me.at[2] + view.low - (state.mode === 'follow' && canvas.clientWidth < 700 ? 1.3 : 0)];
-    view.aim = view.aim && state.mode !== 'drive' ? view.aim.map((v, i) => v + (aim[i] - v)*(1 - Math.exp(-seconds*9))) : aim;
+    const aim = chosen && state.mode !== 'drive' ? [chosen[3], chosen[7], chosen[11]] : [me.at[0] + ahead[0]*view.ahead, me.at[1] + ahead[1]*view.ahead, me.at[2] + view.low];
+    // Where the camera looks goes over to something else step by step, but stays with what it follows, however fast that moves.
+    const to = state.mode === 'drive' ? 'drive' : state.chosen ? state.chosen.row : 'car'; view.off = !view.aim || to === 'drive' ? [0, 0, 0] : to === view.to ? view.off.map(v => v*Math.exp(-seconds*9)) : view.aim.map((v, i) => v - aim[i]);
+    view.to = to; view.aim = aim.map((v, i) => v + view.off[i]);
     let yaw = me.heading - view.yaw - state.lean*(state.mode === 'drive' ? .9 : .4);
     if (chosen && state.mode === 'drive') yaw = Math.atan2(chosen[7] - me.at[1], chosen[3] - me.at[0]) - view.yaw;
-    const pitch = clamp(view.pitch + view.tilt + (state.mode === 'drive' ? me.pitch : 0), -.5, 1.45), flat = Math.cos(pitch);
-    const dir = [flat*Math.cos(yaw), flat*Math.sin(yaw), -Math.sin(pitch)], side = [Math.sin(yaw), -Math.cos(yaw), 0];
+    // On a phone the buttons cover the lower part of the picture, so the camera looks further down, from the same place.
+    view.drop += ((state.mode === 'follow' && !chosen && canvas.clientWidth < 700 ? .11 : 0) - view.drop)*near;
+    const pitch = clamp(view.pitch + view.tilt + (state.mode === 'drive' ? me.pitch : 0), -.5, 1.45), toward = down => [Math.cos(down)*Math.cos(yaw), Math.cos(down)*Math.sin(yaw), -Math.sin(down)];
+    const dir = toward(pitch + view.drop), back = toward(pitch), side = [Math.sin(yaw), -Math.cos(yaw), 0];
     const up = [side[1]*dir[2] - side[2]*dir[1], side[2]*dir[0] - side[0]*dir[2], side[0]*dir[1] - side[1]*dir[0]];
     const { width, height } = scene.canvas;
-    return { side, up, ahead: dir, eye: view.aim.map((v, i) => v - dir[i]*view.away), near: view.away*(chosen ? .8 : .55), focal: Math.max(height/2/Math.tan(.5), width/2/Math.tan(.78)) };
+    return { side, up, ahead: dir, eye: view.aim.map((v, i) => v - back[i]*view.away), near: view.away*(chosen ? .8 : .55), focal: 1.025*Math.max(height/2/Math.tan(.5), width/2/Math.tan(.78)) };   // a little closer than the pictures, so that these reach over the rim
   }
   const onScreen = p => {
     const d = p.map((v, i) => v - camera.eye[i]), along = v => d[0]*v[0] + d[1]*v[1] + d[2]*v[2], z = along(camera.ahead); if (z < .3) return null;
@@ -319,7 +325,9 @@ async function start() {
   $('play').onclick = () => play(!state.playing); $('time').oninput = e => { play(false); state.at = +e.target.value; dirty = true; };
   // The screen in its own pixels, and the Gaussians, which are soft anyway, in about those of the page.
   const pixels = Math.min(devicePixelRatio || 1, small ? 1.75 : 2), soft = small ? .9 : 1.1;
-  const fit = () => { const most = Math.max(.8, pixels*sharp); canvas.width = Math.round(canvas.clientWidth*most); canvas.height = Math.round(canvas.clientHeight*most); scene.coarse = Math.min(1, soft*sharp/most); dirty = true; };
+  // How sharp a device can draw while things move: a street of repaired pictures (lean), and one in 3D, which takes three times as long. What stands still is drawn as sharp as it can be.
+  const able = { lean: { sharp: 1, wait: 90 }, full: { sharp: 1, wait: 90 } }; let now = able.full, rests = false;
+  const fit = () => { const sharp = rests ? 1 : now.sharp, most = Math.max(.8, pixels*sharp); canvas.width = Math.round(canvas.clientWidth*most); canvas.height = Math.round(canvas.clientHeight*most); scene.coarse = Math.min(1, soft*sharp/most); dirty = true; };
   new ResizeObserver(fit).observe(canvas);
   canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); $('wait').textContent = 'The graphics card stopped answering. Reload the page.'; });
   let late = false, fresh = false;   // whether to ask for the order of the Gaussians again, and whether one has just come
@@ -331,13 +339,18 @@ async function start() {
     play(true); const wait = setTimeout(() => { Object.assign(state, { mode: 'follow', pull: 1.2 }); refresh(); }, 1800);
     for (const event of ['pointerdown', 'keydown', 'wheel', 'click', 'input']) addEventListener(event, () => clearTimeout(wait), { once: true, capture: true });
   }
-  let before = performance.now(), slow = 0, still = 0;
-  requestAnimationFrame(function loop(now) {
-    requestAnimationFrame(loop); const passed = now - before, seconds = clamp(passed/1000, 0, .1); before = now;
-    // A device that cannot keep up gets fewer pixels, not fewer pictures.
-    if (state.playing && passed < 500) { slow = passed > 30 ? slow + 1 : Math.max(0, slow - .5); if (slow > 25 && sharp > .55) { sharp *= .82; slow = 0; fit(); } }
+  let before = performance.now(), slow = 0, quick = 0, still = 0; going = true;
+  requestAnimationFrame(function loop(time) {
+    requestAnimationFrame(loop); const passed = time - before, seconds = clamp(passed/1000, 0, .1); before = time;
+    const next = scene.shot?.whole ? able.lean : able.full, quiet = !state.playing && still > 8, was = rests ? 1 : now.sharp; if (next !== now) { now = next; slow = quick = 0; }
+    // A device that cannot keep up gets fewer pixels, not fewer pictures, and gets them back once it can.
+    if (state.playing && passed < 500) {
+      slow = passed > Math.max(36, 1.3*pace) ? slow + 1 : Math.max(0, slow - .5); quick = passed < Math.max(20, 1.1*pace) ? quick + 1 : Math.max(0, quick - 10);
+      if (slow > 25 && now.sharp > .55) { now.sharp *= .82; now.wait *= 2; slow = quick = 0; } else if (quick > now.wait && now.sharp < 1) { now.sharp = Math.min(1, now.sharp/.82); slow = quick = 0; }
+    }
+    rests = quiet; if ((rests ? 1 : now.sharp) !== was) { const moves = dirty; fit(); dirty = moves || !rests; }
     if (state.playing) { state.at += seconds*stage.rate*SPEED; if (state.at >= last) { state.at = 0; state.side = 0; view.aim = null; } $('time').value = state.at; dirty = true; }
-    if (wave) { wave.began ??= now; const t = (now - wave.began)/2600; wave.radius = 150*t*t*t + 14*t; wave.done = t; if (t >= 1) wave = null; dirty = true; }
+    if (wave) { wave.began ??= time; const t = (time - wave.began)/2600; wave.radius = 150*t*t*t + 14*t; wave.done = t; if (t >= 1) wave = null; dirty = true; }
     const old = camera; camera = move(seconds); bounce(seconds);
     if (old && camera.eye.concat(camera.ahead).some((v, i) => Math.abs(v - old.eye.concat(old.ahead)[i]) > 2e-4)) dirty = true;
     // Once nothing moves any more, some more pictures are joined to a better one.
@@ -349,8 +362,9 @@ async function start() {
     // From behind the car the repaired pictures are shown; the further one looks around, the more of the street in 3D itself.
     const shots = view.away < 3 ? films.inside : films.behind, shot = state.mode !== 'above' && state.look === 'picture' && !wave && shots.name === state.weather ? shots.at(state.at, state.playing) : null, want = shot ? shots.fits(shot, camera) : 0;
     shots.shown += (want - shots.shown)*(1 - Math.exp(-seconds*8)); if (Math.abs(want - shots.shown) > .004) dirty = true; else shots.shown = want;
-    scene.shot = shot && shots.shown ? { ...shot, amount: shots.shown } : null;
-    marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, ...AIR[state.weather], ...(calm || state.mode === 'above') && { snow: false, rain: false } }); label(); film();
+    scene.shot = shot && shots.shown ? { ...shot, amount: shots.shown, whole: shots.shown === 1 && shots.covers(shot, camera, canvas, canvas.clientWidth < 700 ? .12 : 0) } : null;
+    const air = { ...AIR[state.weather] }; if (air.glow && scene.shot && shots === films.inside) air.glow *= 1 - shots.shown;   // the video has its own
+    marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, ...air, ...(calm || state.mode === 'above') && { snow: false, rain: false } }); label(); film();
   });
 }
 const SPEED = .5;   // of real time: the stretch is only five seconds long

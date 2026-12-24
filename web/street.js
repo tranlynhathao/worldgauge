@@ -171,7 +171,7 @@ void main() {
 // The finished picture: sharper (contrast adaptive sharpening, after AMD FidelityFX CAS), with a glow around lamps, and with the shade and the beams of the car.
 const LAST = [AROUND[0], `#version 300 es
 precision highp float; precision highp sampler2D; in vec2 at; out vec4 o; uniform sampler2D picture, where; uniform mat3 turn; uniform vec3 eye, lamp; uniform vec2 screen, jitter, heading; uniform float focal, glow, beam, crisp, parked;
-uniform sampler2D first, second; uniform vec3 firstEye, secondEye; uniform mat3 firstTurn, secondTurn; uniform vec4 film;
+uniform sampler2D first, second; uniform vec3 firstEye, secondEye; uniform mat3 firstTurn, secondTurn; uniform vec4 film; uniform bool lean; uniform float coarser;
 // A place as a repaired picture shows it that was taken from close by, sharper than plain filtering.
 vec4 taken(sampler2D shot, vec3 stood, mat3 turned, vec3 to) {
   vec3 q = turned*(to - stood); vec2 u = q.xy/max(q.z, 1e-3)*film.xy, size = vec2(textureSize(shot, 0)), x = vec2(.5 + u.x, .5 - u.y)*size, m = floor(x - .5) + .5, f = x - m;
@@ -184,10 +184,11 @@ vec4 taken(sampler2D shot, vec3 stood, mat3 turned, vec3 to) {
 void main() {
   ivec2 here = ivec2(gl_FragCoord.xy), last = textureSize(picture, 0) - 1; vec2 uv = gl_FragCoord.xy/screen;
   vec3 c = P(0, 0), n = P(0, 1), s = P(0, -1), e = P(1, 0), w = P(-1, 0), low = min(c, min(min(n, s), min(e, w))), high = max(c, max(max(n, s), max(e, w)));
-  vec3 k = -crisp*sqrt(clamp(min(low, 1. - high)/max(high, 1e-4), 0., 1.)); c = clamp((c + (n + s + e + w)*k)/(1. + 4.*k), 0., 1.);
+  vec3 k = -crisp*sqrt(clamp(min(low, 1. - high)/max(high, 1e-4), 0., 1.)); c = lean ? textureLod(picture, uv, 0.).rgb : clamp((c + (n + s + e + w)*k)/(1. + 4.*k), 0., 1.);
   if (film.w > 0.) {
     vec4 t = textureLod(where, uv + jitter/2., 0.); vec3 to = eye + vec3(at*screen/2./focal, 1)*turn*(t.w > .5 ? t.w/max(t.x, 1e-4) : 9e4);
-    vec4 a = taken(first, firstEye, firstTurn, to), b = taken(second, secondEye, secondTurn, to), both = mix(a, b, film.z); c = mix(c, both.rgb, film.w*both.a);
+    vec4 a = taken(first, firstEye, firstTurn, to), b = taken(second, secondEye, secondTurn, to); float z = smoothstep(.3, .7, film.z), p = a.a*(1.001 - z), q = b.a*(.001 + z);   // mostly one at a time, since two of a thing blur it
+    c = mix(c, (a.rgb*p + b.rgb*q)/max(p + q, 1e-5), film.w*max(a.a, b.a));   // what only one of them shows comes from that one
   }
   if (parked > 0.) {
     vec4 t = textureLod(where, uv + jitter/2., 0.); vec3 p = eye + vec3(at*screen/2./focal, 1)*turn*t.w/max(t.x, 1e-4) - lamp; vec2 q = vec2(dot(p.xy, heading), dot(p.xy, vec2(-heading.y, heading.x)));
@@ -197,7 +198,7 @@ void main() {
       vec3 more = (c + .02)*vec3(1., .96, .86)*cone*smoothstep(2., 5., q.x)*exp(-q.x/18.)*(1. - .7*smoothstep(.1, .5, p.z))*(1. - smoothstep(.6, 2.6, p.z)) + vec3(.2, .012, .01)*exp(-dot(back, back))*(1. - smoothstep(.1, .4, p.z)); c += beam*more*(1. - c);
     }
   }
-  if (glow > 0.) { vec3 sum = vec3(0); for (int i = 0; i < 10; i++) { float a = float(i)*2.4, r = .004 + .0045*float(i); sum += max(textureLod(picture, uv + r*vec2(cos(a)*screen.y/screen.x, sin(a)), 3. + .3*float(i)).rgb - .55, 0.); } c += glow*sum/10.*(1. - c); }
+  if (glow > 0.) { vec3 sum = vec3(0); for (int i = 0; i < 10; i++) { float a = float(i)*2.4, r = .004 + .0045*float(i); sum += max(textureLod(picture, uv + r*vec2(cos(a)*screen.y/screen.x, sin(a)), 3. + .3*float(i) - coarser).rgb - .55, 0.); } c += glow*sum/10.*(1. - c); }
   o = vec4(c, 1);
 }`];
 
@@ -515,8 +516,9 @@ export class Scene {
   draw(camera, now, wave = null, look = 'picture', { time = 0, glow = 0, beam = 0, snow = false, rain = false, still = false } = {}) {
     const gl = this.gl, { width, height } = this.canvas, board = this.film && this.streets.get(now)?.detail ? this.board() : null;
     const part = (i, base) => { let sum = 0; for (let f = 1/base; i; i = Math.floor(i/base), f /= base) sum += f*(i%base); return sum - .5; }, n = ++this.count%32 + 1;
-    this.jitter = board ? [2*part(n, 2)/board.wide, 2*part(n, 3)/board.tall] : [0, 0];   // after Halton
-    const low = board ? { ...camera, focal: camera.focal*board.wide/width, screen: [board.wide, board.tall] } : camera, usual = ['1f', camera.focal*this.canvas.clientWidth/width], whole = () => gl.drawArrays(gl.TRIANGLES, 0, 3), real = look === 'picture';
+    const real = look === 'picture', shot = real && !wave && this.shot, lean = !!(board && shot?.whole);   // where repaired pictures show everything, only how far away it is still has to be drawn
+    this.jitter = board && !lean ? [2*part(n, 2)/board.wide, 2*part(n, 3)/board.tall] : [0, 0];   // after Halton
+    const low = board ? { ...camera, focal: camera.focal*board.wide/width, screen: [board.wide, board.tall] } : camera, usual = ['1f', camera.focal*this.canvas.clientWidth/width], whole = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.viewport(0, 0, width, height); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.bindVertexArray(null);
     const kind = ['1i', ['picture', 'depth', 'objects'].indexOf(look)], parts = (wave ? [[wave.from, false], [now, true]] : [[now, true]]).filter(([name]) => this.streets.has(name)), show = wave ? Math.min(1, wave.done*1.4) : 0;
     parts.forEach(([name, inside], i) => {
@@ -528,7 +530,7 @@ export class Scene {
         this.use('GAUSSIAN', low, { words: street.words, chunks: street.chunks, things: street.table }, { look: kind, near: ['1f', camera.near ?? 0], radius: ['1f', wave ? wave.radius : -1], middle: ['3fv', wave?.middle ?? camera.eye], inside: ['1i', +inside], 'way[0]': ['2fv', this.way], bare: ['1i', +!!this.bare] });
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, street.drawn);
       }
-      if (!board) return;
+      if (!board || lean) return;
       if (street.finer) for (const k of street.got) if (street.sharp[k] < 1) { street.sharp[k] = Math.min(1, street.sharp[k] + .08); this.onorder?.(true); }
       const textures = { picture: board.picture, where: board.where, now: this.now, then: this.then, bend: this.bend, far: street.far }, more = { ...this.film, usual, skies: ['1f', 1 - show], plain: ['1i', +(!real || !!this.plain)] };
       gl.bindVertexArray(null); gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[1]); this.use('CHOOSE', low, textures, more); whole();
@@ -538,14 +540,16 @@ export class Scene {
     });
     const where = board?.where ?? this.nothing, far = this.parked ? Math.hypot(...this.parked.at.map((v, i) => v - camera.eye[i])) : 0;
     if (board) {
-      const seen = this.seen, known = seen && !wave && seen.now === now && seen.look === look && !!seen.bare === !!this.bare, to = this.count & 1, past = board.past[to]; gl.disable(gl.BLEND);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[4 + to]); this.use('SETTLE', camera, { picture: board.last, where, before: board.past[1 - to] }, { most: ['1f', known ? still ? 63 : 9 : 0], still: ['1i', +still], stood: ['3fv', seen?.eye ?? camera.eye], zoomed: ['1f', seen?.focal ?? camera.focal], turned: ['Matrix3fv', seen?.turn ?? new Float32Array(9)] }); whole();
-      this.seen = { now, look, bare: this.bare, eye: [...camera.eye], focal: camera.focal, turn: [0, 1, 2].flatMap(k => [camera.side[k], camera.up[k], camera.ahead[k]]) };
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, past); if (glow) gl.generateMipmap(gl.TEXTURE_2D);
+      const seen = this.seen, known = seen && !wave && seen.now === now && seen.look === look && !!seen.bare === !!this.bare, to = this.count & 1, picture = lean ? board.picture : board.past[to]; gl.disable(gl.BLEND); this.seen = null;
+      if (!lean) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[4 + to]); this.use('SETTLE', camera, { picture: board.last, where, before: board.past[1 - to] }, { most: ['1f', known ? still ? 63 : 9 : 0], still: ['1i', +still], stood: ['3fv', seen?.eye ?? camera.eye], zoomed: ['1f', seen?.focal ?? camera.focal], turned: ['Matrix3fv', seen?.turn ?? new Float32Array(9)] }); whole();
+        this.seen = { now, look, bare: this.bare, eye: [...camera.eye], focal: camera.focal, turn: [0, 1, 2].flatMap(k => [camera.side[k], camera.up[k], camera.ahead[k]]) };
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, width, height); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, picture); if (glow) gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glow ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
-      const shot = real && !wave && this.shot, flat = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-      this.use('LAST', camera, { picture: past, where, first: shot ? shot.pictures[0] : this.nothing, second: shot ? shot.pictures[1] : this.nothing }, {
-        film: ['4fv', shot ? [...shot.fit, shot.part, shot.amount] : [0, 0, 0, 0]], firstEye: ['3fv', shot ? shot.stood[0].eye : camera.eye], secondEye: ['3fv', shot ? shot.stood[1].eye : camera.eye], firstTurn: ['Matrix3fv', shot ? shot.stood[0].turn : flat], secondTurn: ['Matrix3fv', shot ? shot.stood[1].turn : flat],
+      const flat = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+      this.use('LAST', camera, { picture, where, first: shot ? shot.pictures[0] : this.nothing, second: shot ? shot.pictures[1] : this.nothing }, {
+        lean: ['1i', +lean], coarser: ['1f', lean ? Math.log2(width/board.wide) : 0], film: ['4fv', shot ? [...shot.fit, shot.part, shot.amount] : [0, 0, 0, 0]], firstEye: ['3fv', shot ? shot.stood[0].eye : camera.eye], secondEye: ['3fv', shot ? shot.stood[1].eye : camera.eye], firstTurn: ['Matrix3fv', shot ? shot.stood[0].turn : flat], secondTurn: ['Matrix3fv', shot ? shot.stood[1].turn : flat],
         parked: ['1f', +!!(real && this.parked)], glow: ['1f', real ? glow : 0], beam: ['1f', real && this.parked ? beam : 0], crisp: ['1f', real ? .17 : 0], lamp: ['3fv', this.parked?.at ?? [0, 0, 0]], heading: ['2fv', this.parked?.heading ?? [1, 0]] }); whole(); gl.enable(gl.BLEND);
     }
     const fall = (from, to) => {

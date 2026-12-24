@@ -39,6 +39,14 @@ export class Shots {
     return less(turned, this.most.turn)*less(moved, this.most.away);
   }
 
+  /** Whether one or the other picture shows each thing that a camera sees, except what is closer than 3 m or in the `hidden` share of the screen at its lower end. */
+  covers({ stood, fit }, { eye, side, up, ahead, focal }, { width, height }, hidden = 0) {
+    return [-1, 1].every(x => [2*hidden - 1, 1].every(y => [3, 3000].every(away => stood.some(({ eye: from, turn }) => {
+      const to = eye.map((v, i) => v + away*(ahead[i] + x*width/2/focal*side[i] + y*height/2/focal*up[i]) - from[i]), [u, v, w] = [0, 1, 2].map(k => turn[k]*to[0] + turn[3 + k]*to[1] + turn[6 + k]*to[2]);
+      return w > 0 && Math.max(Math.abs(u/w*fit[0]), Math.abs(v/w*fit[1])) < .52;
+    }))));
+  }
+
   /** The two pictures around a time, or none while they are not there yet. */
   at(time, playing) {
     if (!this.parts) return null; const gl = this.gl, last = this.parts.length - 1, i = Math.min(Math.floor(time), last), j = Math.min(i + 1, last);
