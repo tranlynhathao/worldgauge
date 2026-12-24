@@ -155,7 +155,7 @@ async function start() {
     let yaw = me.heading - view.yaw - state.lean*(state.mode === 'drive' ? .9 : .4);
     if (chosen && state.mode === 'drive') yaw = Math.atan2(chosen[7] - me.at[1], chosen[3] - me.at[0]) - view.yaw;
     // On a phone the buttons cover the lower part of the picture, so the camera looks further down, from the same place.
-    view.drop += ((state.mode === 'follow' && !chosen && canvas.clientWidth < 700 ? .11 : 0) - view.drop)*near;
+    view.drop += ((canvas.clientWidth < 700 ? { follow: chosen ? 0 : .11, drive: .17 }[state.mode] ?? 0 : 0) - view.drop)*near;
     const pitch = clamp(view.pitch + view.tilt + (state.mode === 'drive' ? me.pitch : 0), -.5, 1.45), toward = down => [Math.cos(down)*Math.cos(yaw), Math.cos(down)*Math.sin(yaw), -Math.sin(down)];
     const dir = toward(pitch + view.drop), back = toward(pitch), side = [Math.sin(yaw), -Math.cos(yaw), 0];
     const up = [side[1]*dir[2] - side[2]*dir[1], side[2]*dir[0] - side[0]*dir[2], side[0]*dir[1] - side[1]*dir[0]];
@@ -291,9 +291,9 @@ async function start() {
   const tags = Array.from({ length: small ? 2 : 4 }, () => $('tags').appendChild(document.createElement('button')));
   tags.forEach(tag => { tag.type = 'button'; tag.hidden = true; tag.onclick = () => choose(tag.thing); });
   function label() {
-    const me = car().at, wide = scene.canvas.clientWidth, above = state.mode === 'above', head = document.querySelector('header').getBoundingClientRect(), taken = [];
+    const me = car().at, wide = scene.canvas.clientWidth, above = state.mode === 'above', [head, arrows] = [document.querySelector('header'), $('steer')].map(e => e.getBoundingClientRect()), taken = [], edge = y => y > arrows.top && y < arrows.bottom + 30 ? 116 : 60;
     const list = asked.filter(o => gone(o) || state.chosen === o).map(o => { const m = pose(o.row); return m && { o, away: Math.hypot(m[3] - me[0], m[7] - me[1]), at: onScreen(put(m, [0, 0, o.size[2]/2 + .15])) }; })
-      .filter(t => t?.at && t.away < 60 && t.at[0] > 60 && t.at[0] < wide - (above ? 250 : 60) && t.at[1] > 90 && !(t.at[0] < head.right + 80 && t.at[1] < head.bottom + 40)).sort((a, b) => (b.o === state.chosen) - (a.o === state.chosen) || a.away - b.away)
+      .filter(t => t?.at && t.away < 60 && t.at[0] > edge(t.at[1]) && t.at[0] < wide - (above ? 250 : edge(t.at[1])) && t.at[1] > 90 && !(t.at[0] < head.right + 80 && t.at[1] < head.bottom + 40)).sort((a, b) => (b.o === state.chosen) - (a.o === state.chosen) || a.away - b.away)
       .filter(t => !taken.some(([x, y]) => Math.abs(x - t.at[0]) < (above ? 230 : 150) && Math.abs(y - t.at[1]) < 34) && taken.push(t.at));
     tags.forEach((tag, i) => {
       const t = list[i]; tag.hidden = !t; if (!t) return;

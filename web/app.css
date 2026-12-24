@@ -86,7 +86,7 @@ footer p { margin: 0 0 8px; } a { color: inherit; }
   #stage { height: 82svh; min-height: 480px; } aside { border: 0; overflow: visible; } #picture { position: relative; }
   header { padding: 14px 16px 50px; } header p { font-size: 15px; } #street { margin-top: 8px; }
   #controls { inset: auto 10px 10px; gap: 6px; } .bar { gap: 6px; } .choice button { padding: 4px 9px; min-height: 42px; font-size: 15px; } .pair { gap: 6px; }
-  .top { display: contents; } #back { grid-area: 1/1; justify-self: center; align-self: center; min-height: 44px; z-index: 1; } #steer { grid-area: 1/1; }
+  .top { display: contents; } #steer { grid-area: 1/1; } #weathers { grid-area: 2/1; } .bar { grid-area: 3/1; } #back { grid-area: 3/1; justify-self: end; align-self: start; z-index: 1; }
   #weathers { width: 100%; } #weathers button { flex: 1 1 0; padding: 4px 0; font-size: clamp(11px, 3.3vw, 15px); line-height: 1.25; } #weathers b { display: block; width: max-content; min-width: 17px; margin: 1px auto 0; font-size: 12px; line-height: 17px; }
   #said { margin-inline: 18px; font-size: 18px; } .key, #more, #proof, #moment figcaption, footer { margin-inline: 18px; } #table { padding: 0 6px; }
 }
