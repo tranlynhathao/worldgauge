@@ -246,10 +246,10 @@ precision highp float; in vec4 colour; out vec4 o; void main() { o = vec4(colour
 // The car that filmed. Its paint and its windows mirror the street around it, and the whole sky lights it.
 const CAR = [`#version 300 es
 precision highp float; layout(location=0) in vec3 corner; layout(location=1) in vec3 way; layout(location=2) in uint kind;
-uniform mat3 turn; uniform vec3 eye, base, grow, axle; uniform vec2 screen, heading, tip; uniform float focal, spin, steer; out vec3 place, facing; flat out uint material; out float high, lit;
+uniform mat3 turn; uniform vec3 eye, base, grow, axle; uniform vec2 screen, heading, tip; uniform float focal, spin, steer; out vec3 place, facing; flat out uint material; out float high, lit; out vec2 ring;
 vec3 swing(vec3 v) { return vec3(heading.x*v.x - heading.y*v.y, heading.y*v.x + heading.x*v.y, v.z); }
 void main() {
-  uint sort = kind & 255u; vec3 q = corner*3.2767, n = way; float x = q.x > 0. ? axle.x : axle.y; vec2 r = vec2(q.x - x, q.z - axle.z);
+  uint sort = kind & 255u; vec3 q = corner*3.2767, n = way; float x = q.x > 0. ? axle.x : axle.y; vec2 r = vec2(q.x - x, q.z - axle.z); ring = abs(q.y) > .55 && length(r) < 1.06*axle.z ? r/axle.z : vec2(9);
   if ((sort == 3u || sort == 4u) && abs(q.y) > .55 && length(r) < 1.06*axle.z) {   // the wheels roll, and those in front steer
     float s = sin(spin), c = cos(spin); q.xz = vec2(x, axle.z) + vec2(c*r.x + s*r.y, c*r.y - s*r.x); n.xz = vec2(c*n.x + s*n.z, c*n.z - s*n.x);
     if (x > 0.) { vec2 hub = vec2(x, sign(q.y)*.82), p = q.xy - hub; s = sin(steer); c = cos(steer); q.xy = hub + vec2(c*p.x - s*p.y, s*p.x + c*p.y); n.xy = vec2(c*n.x - s*n.y, s*n.x + c*n.y); }
@@ -257,7 +257,7 @@ void main() {
   high = q.z; place = base + swing(q*grow); facing = swing(n/grow); material = sort; lit = float(kind >> 8)/255.;
   vec3 p = turn*(place - eye); gl_Position = vec4(p.xy*focal/screen*2., 1.004*p.z - .4008, p.z);
 }`, `#version 300 es
-precision highp float; precision highp sampler2D; in vec3 place, facing; flat in uint material; in float high, lit; uniform vec3 eye; uniform vec2 heading; uniform sampler2D around; uniform float ghost, brake; out vec4 o; ${SHINE}
+precision highp float; precision highp sampler2D; in vec3 place, facing; flat in uint material; in float high, lit; in vec2 ring; uniform vec3 eye; uniform vec2 heading; uniform sampler2D around; uniform float ghost, brake, rush; out vec4 o; ${SHINE}
 const vec4 PAINT[9] = vec4[9](vec4(.5, .52, .55, .07), vec4(.03, .032, .036, .06), vec4(.008, .01, .013, .09), vec4(.2, .21, .23, .45), vec4(.012, .012, .013, .01), vec4(.01, .01, .011, .02), vec4(.5, .01, .008, .06), vec4(.8, .8, .78, .1), vec4(.4, .12, .01, .05));
 // The street as its paint mirrors it. What lies behind the car was never filmed, so what is ahead stands in for it.
 vec3 seen(vec3 d, float blur) {
@@ -276,6 +276,10 @@ void main() {
   vec3 c = m.rgb*light*open; if (flake) c = .55*c + m.rgb*lift*lit*.7*mirrored(r, .4);   // flakes of metal under a clear coat
   c += mirrored(r, rough)*sqrt(lift)*shine*(flake ? 1.5 : 1.)*mix(.25, 1., lit);
   if (material == 6u) c += vec3(1., .03, .02)*(.7 + 2.*brake); else if (material == 7u) c += vec3(.9, .88, .8);
+  float far = length(ring); if (rush > 0. && far < .78) {   // the eye cannot follow the spokes of a fast wheel: it sees their mean
+    vec3 side = vec2(-heading.y, heading.x).xyx*vec3(1, 1, 0); if (dot(side, v) > 0.) side = -side; float metal = max(1. - smoothstep(.17, .24, far), max(.42, smoothstep(.66, .7, far)));
+    c = mix(c, metal*(PAINT[3].rgb*light*.55 + mirrored(reflect(v, side), .5)*sqrt(lift)*.32) + (1. - metal)*vec3(.012)*light, rush);
+  }
   o = vec4(sqrt(c/(1. + .25*c)), 1);
 }`];
 
@@ -440,9 +444,9 @@ export class Scene {
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(bytes, 8, corners*14), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.SHORT, true, 14, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.SHORT, true, 14, 6); gl.enableVertexAttribArray(2); gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_SHORT, 14, 12);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array(bytes, 8 + corners*14), gl.STATIC_DRAW); gl.bindVertexArray(null);
-    const raw = new Int16Array(bytes, 8, corners*7), ends = [[0, 0], [0, 0]]; let tall = 0;   // where the tyres are
-    for (let i = 0; i < raw.length; i += 7) if ((raw[i + 6] & 255) === 4 && Math.abs(raw[i + 1]) > 6000 && raw[i + 2] < 7800) { const end = ends[raw[i] > 0 ? 0 : 1]; end[0] += raw[i]; end[1]++; tall = Math.max(tall, raw[i + 2]); }
-    this.car = { array, count, kind: small ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT, axle: [...ends.map(([sum, n]) => sum/n*1e-4), tall/2*1e-4] };
+    const raw = new Int16Array(bytes, 8, corners*7), ends = [[1e9, -1e9], [1e9, -1e9]]; let tall = 0;   // where the tyres are
+    for (let i = 0; i < raw.length; i += 7) if ((raw[i + 6] & 255) === 4 && Math.abs(raw[i + 1]) > 6000 && raw[i + 2] < 7800) { const end = ends[raw[i] > 0 ? 0 : 1]; end[0] = Math.min(end[0], raw[i]); end[1] = Math.max(end[1], raw[i]); tall = Math.max(tall, raw[i + 2]); }
+    this.car = { array, count, kind: small ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT, axle: [...ends.map(([a, b]) => (a + b)/2*1e-4), tall/2*1e-4] };
   }
   /** A board with smooth edges for the car: several samples a pixel, and the picture they are joined in. */
   smooth() {
@@ -540,8 +544,8 @@ export class Scene {
     if (this.streets.has(now) && (cars.length || this.limbCount)) {
       const fine = this.smooth(); gl.bindFramebuffer(gl.FRAMEBUFFER, fine.many); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
       if (this.limbCount) { gl.bindVertexArray(this.limbArray); this.use('LIMB', camera, { where }, { time: ['1f', time] }); gl.drawArraysInstanced(gl.TRIANGLES, 0, 504, this.limbCount); }
-      for (const { at, heading, grow = [1, 1, 1], tip = [0, 0], spin = 0, steer = 0, brake = 0, ghost = 0 } of cars) {
-        gl.bindVertexArray(this.car.array); this.use('CAR', camera, { around: this.streets.get(now).around, where }, { base: ['3fv', at], heading: ['2fv', heading], grow: ['3fv', grow], axle: ['3fv', this.car.axle], tip: ['2fv', tip], spin: ['1f', spin], steer: ['1f', steer], brake: ['1f', brake], ghost: ['1f', ghost], time: ['1f', time] });
+      for (const { at, heading, grow = [1, 1, 1], tip = [0, 0], spin = 0, steer = 0, brake = 0, rush = 0, ghost = 0 } of cars) {
+        gl.bindVertexArray(this.car.array); this.use('CAR', camera, { around: this.streets.get(now).around, where }, { base: ['3fv', at], heading: ['2fv', heading], grow: ['3fv', grow], axle: ['3fv', this.car.axle], tip: ['2fv', tip], spin: ['1f', spin], steer: ['1f', steer], brake: ['1f', brake], rush: ['1f', rush], ghost: ['1f', ghost], time: ['1f', time] });
         gl.drawElements(gl.TRIANGLES, this.car.count, this.car.kind, 0);
       }
       gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.bindVertexArray(null);

@@ -161,7 +161,7 @@ async function start() {
   function drawCar(me, ax, ay) {
     const at = ([x, y, z]) => [me.at[0] + ax*x + ay*y, me.at[1] + ay*x - ax*y, me.at[2] - FLOOR + z];
     const i = Math.min(last - 1, Math.floor(state.at)), r = ride[i], gone = r.far + (ride[i + 1].far - r.far)*(state.at - i);
-    scene.parked = { at: at([-.58, 0, 0]), heading: [ax, ay], tip: springs.map(s => s[0]), spin: gone/.34, steer: clamp(Math.atan(2.7*r.yaw/Math.max(r.speed, 1)), -.5, .5) - state.lean, brake: smooth((-r.push - .5)/1.5) };
+    scene.parked = { at: at([-.58, 0, 0]), heading: [ax, ay], tip: springs.map(s => s[0]), spin: gone/(scene.car?.axle[2] ?? .39), rush: state.playing ? .94*smooth((r.speed - 3)/5) : 0, steer: clamp(Math.atan(2.7*(r.yaw + (ride[i + 1].yaw - r.yaw)*(state.at - i))/Math.max(r.speed, 1)), -.5, .5) - state.lean, brake: smooth((-r.push - .5)/1.5) };
   }
   function marks() {
     const list = [], ghosts = [], limbs = [], cars = [], me = car(), [ax, ay] = [Math.cos(me.heading - state.lean), Math.sin(me.heading - state.lean)];
