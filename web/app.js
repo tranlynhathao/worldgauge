@@ -20,10 +20,12 @@ const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, dr
 // What the viewer adds to a weather: a glow around its lamps, the beams of the car, and what falls.
 const AIR = { Night: { glow: .9, beam: 1 }, Foggy: { glow: .25, beam: .3 }, Rainy: { glow: .35, beam: .4, rain: true }, Snowy: { glow: .3, beam: .3, snow: true } };
 
+const percent = share => `${(100*share).toFixed(0)}\u202f%`;
+
 async function get(url, kind) { const reply = await fetch(url); if (!reply.ok) throw new Error(`${url}: ${reply.status}`); return reply[kind](); }
 
 async function start() {
-  const streets = await get('stages/list.json', 'json'), wanted = new URLSearchParams(location.search);
+  const [streets, tally] = await Promise.all(['list', 'weather'].map(name => get(`stages/${name}.json`, 'json'))), wanted = new URLSearchParams(location.search);
   const street = streets.find(s => s.name === wanted.get('street')) ?? streets[0], folder = `stages/${street.name}/`;
   for (const { name, title } of streets) $('street').append(new Option(title, name, false, name === street.name));
   $('street').onchange = e => { location.search = '?street=' + e.target.value; };
@@ -322,7 +324,7 @@ async function start() {
       const counts = stage.weathers.map(w => [w, lost(w).length]), [low, high] = [Math.min, Math.max].map(pick => pick(...counts.map(([, n]) => n))), those = n => { const names = counts.filter(([, k]) => k === n).map(([w]) => WHEN[w]); return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]; };
       $('said').textContent = [out.length ? `${out.length} of the ${many} road users that the real car had in plain view ${are(out.length)} not in this video${who}.` : `${there === many ? `All ${many}` : `${there} of the ${many}`} road users that the real car had in plain view ${are(there)} in this video.`,
         close && `The closest of them should be ${close.toFixed(0)} m from the way of the car.`].filter(Boolean).join(' ');
-      $('more').textContent = [high > low && `The seven videos differ only in the weather, but ${low || 'nobody'} ${are(low || 1)} missing ${those(low)}, and ${high} ${those(high)}.`, unsure && `Of ${unsure} in this one it cannot be told.`].filter(Boolean).join(' ');
+      $('more').textContent = [high > low && `The seven videos differ only in the weather, but ${low || 'nobody'} ${are(low || 1)} missing ${those(low)}, and ${high} ${those(high)}.`, `In all ${tally.videos} videos that were checked, rain, snow and night leave out ${percent(tally.all.hard)} of the people, the morning and the sun ${percent(tally.all.easy)}.`, unsure && `Of ${unsure} in this one it cannot be told.`].filter(Boolean).join(' ');
     }
   }
   // The place of somebody who is missing, and the same with somebody pasted into it.
@@ -334,7 +336,12 @@ async function start() {
   function table() {
     const cell = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text }), top = cell('tr');
     top.append(cell('th', 'Closest'), ...stage.weathers.map(w => { const th = cell('th', NAMES[w]); th.dataset.weather = w; return th; }));
-    const sum = cell('tr'); sum.append(cell('th', 'Missing'), ...stage.weathers.map(w => { const n = lost(w).length, th = cell('th', n); th.dataset.weather = w; if (n) th.className = 'many'; return th; })); document.querySelector('thead').append(top, sum);
+    const sum = cell('tr'); sum.append(cell('th', 'Missing'), ...stage.weathers.map(w => { const n = lost(w).length, th = cell('th', n); th.dataset.weather = w; if (n) th.className = 'many'; return th; }));
+    // The same for the people in all videos that were checked, as small bars that stand on the table.
+    const all = cell('tr'); all.className = 'all'; all.append(cell('th', `People missing in ${tally.videos} videos`), ...stage.weathers.map(w => {
+      const th = cell('th', percent(tally.weathers[w].share[0])), { missing, drawn, unclear, 'at times': some, share: [, low, high] } = tally.weathers[w]; th.dataset.weather = w; th.style.setProperty('--share', tally.weathers[w].share[0]);
+      th.title = `${NAMES[w]}: ${missing} of ${missing + drawn + unclear + some} people are missing, ${drawn} were found, ${some} at times, and of ${unclear} it cannot be told. On other drives it may be between ${percent(low)} and ${percent(high)}.`; return th;
+    })); document.querySelector('thead').append(top, sum, all);
     for (const o of asked) {
       const row = cell('tr'), name = cell('td', KINDS[o.kind]); name.append(cell('small', `${o.near.toFixed(0)} m`)); row.append(name); row.tabIndex = 0;
       for (const w of stage.weathers) {

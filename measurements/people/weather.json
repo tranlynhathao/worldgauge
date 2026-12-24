@@ -1,0 +1,114 @@
+{
+  "videos": 140,
+  "people": 91,
+  "drives": 15,
+  "weathers": {
+    "Foggy": {
+      "missing": 40,
+      "at times": 2,
+      "unclear": 12,
+      "drawn": 37,
+      "share": [
+        0.4396,
+        0.2286,
+        0.7129
+      ]
+    },
+    "Golden_hour": {
+      "missing": 34,
+      "at times": 4,
+      "unclear": 21,
+      "drawn": 32,
+      "share": [
+        0.3736,
+        0.25,
+        0.6001
+      ]
+    },
+    "Morning": {
+      "missing": 28,
+      "at times": 3,
+      "unclear": 13,
+      "drawn": 47,
+      "share": [
+        0.3077,
+        0.1343,
+        0.5773
+      ]
+    },
+    "Night": {
+      "missing": 41,
+      "at times": 5,
+      "unclear": 17,
+      "drawn": 28,
+      "share": [
+        0.4505,
+        0.3068,
+        0.6714
+      ]
+    },
+    "Rainy": {
+      "missing": 43,
+      "at times": 5,
+      "unclear": 20,
+      "drawn": 23,
+      "share": [
+        0.4725,
+        0.3509,
+        0.6327
+      ]
+    },
+    "Snowy": {
+      "missing": 45,
+      "at times": 2,
+      "unclear": 14,
+      "drawn": 30,
+      "share": [
+        0.4945,
+        0.3738,
+        0.6848
+      ]
+    },
+    "Sunny": {
+      "missing": 33,
+      "at times": 5,
+      "unclear": 16,
+      "drawn": 37,
+      "share": [
+        0.3626,
+        0.2414,
+        0.5745
+      ]
+    }
+  },
+  "all": {
+    "people": 91,
+    "hard": 0.4725,
+    "easy": 0.3352,
+    "more": [
+      0.1374,
+      0.0506,
+      0.1957
+    ]
+  },
+  "near": {
+    "people": 67,
+    "hard": 0.393,
+    "easy": 0.3134,
+    "more": [
+      0.0796,
+      -0.0189,
+      0.1581
+    ]
+  },
+  "far": {
+    "people": 24,
+    "hard": 0.6944,
+    "easy": 0.3958,
+    "more": [
+      0.2986,
+      0.1667,
+      0.5208
+    ]
+  }
+}

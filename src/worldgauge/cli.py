@@ -28,6 +28,7 @@ from worldgauge import (
     road,
     stage,
     street,
+    tally,
 )
 from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Scene
 
@@ -255,6 +256,13 @@ def _trust(args: argparse.Namespace) -> None:
         answers = {number: answer for number, answer in answers.items() if cases[number] in some}
     result = check.report(every, cases, answers)
     print(json.dumps(result, indent=2))
+
+
+def _tally(args: argparse.Namespace) -> None:
+    result = json.dumps(tally.by_weather(_rows(args.judged)), indent=2)
+    print(result)
+    if args.out:
+        args.out.write_text(result + "\n")
 
 
 def _overlap(args: argparse.Namespace) -> None:
@@ -671,6 +679,11 @@ def main() -> None:
     trust.add_argument("--witness", type=Path, help="the output of `witness`: count only what stood in plain view")
     trust.add_argument("--within", type=float, default=30, help="and this close, in metres")
     trust.set_defaults(run=_trust)
+
+    sums = commands.add_parser("tally", help="count whom each weather leaves out")
+    sums.add_argument("--judged", type=Path, required=True, help="the output of `judge`, for many videos")
+    sums.add_argument("--out", type=Path)
+    sums.set_defaults(run=_tally)
 
     fit = commands.add_parser("overlap", help="score looks by a segmentation: needs torch, transformers, scipy")
     fit.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")

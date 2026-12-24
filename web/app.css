@@ -61,6 +61,8 @@ table { width: 100%; border-collapse: collapse; }
 th, td { padding: 0 2px; height: 44px; text-align: center; font-weight: 500; }
 th { height: 34px; font-size: 13px; color: var(--soft); }
 th.many { color: light-dark(#c81e15, #ff6a60); font-weight: 600; } thead tr + tr th { height: 30px; font-size: 15px; font-variant-numeric: tabular-nums; } thead tr + tr th:first-child { font-size: 13px; }
+thead .all th { height: 64px; padding: 0 1px 1px; vertical-align: bottom; font-size: 13px; line-height: 1.25; color: var(--ink); font-variant-numeric: tabular-nums; } thead .all th:first-child { white-space: normal; padding: 0 0 6px 12px; color: var(--soft); }
+.all [data-weather]::after { content: ""; display: block; width: 16px; height: calc(var(--share)*76px); margin: 2px auto 0; border-radius: 4px 4px 0 0; background: color-mix(in srgb, var(--gone) 38%, var(--paper)); } .all .now::after { background: var(--gone); }
 th:first-child, td:first-child { text-align: left; padding-left: 12px; white-space: nowrap; }
 tbody tr { cursor: pointer; border-top: 1px solid var(--line); }
 tbody tr:hover, tbody tr[aria-selected=true] { background: var(--line); }

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 300" font-size="15" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<rect x="128" y="22" width="13" height="13" rx="3" fill="#e5453b"/>
+<text x="148" y="33" fill="#9198a1">missing</text>
+<rect x="225.8" y="22" width="13" height="13" rx="3" fill="#d28e05"/>
+<text x="245.8" y="33" fill="#9198a1">there at times</text>
+<rect x="375.40000000000003" y="22" width="13" height="13" rx="3" fill="#3b434b"/>
+<text x="395.40000000000003" y="33" fill="#9198a1">cannot be told</text>
+<rect x="525.0" y="22" width="13" height="13" rx="3" fill="#22a35a"/>
+<text x="545.0" y="33" fill="#9198a1">found</text>
+<text x="114" y="77" text-anchor="end" fill="#f0f6fc">Snow</text>
+<rect x="128.0" y="62" width="344.2" height="20" rx="3" fill="#e5453b"/>
+<text x="137.0" y="77" fill="#fff" font-weight="600">49 %</text>
+<rect x="474.2" y="62" width="13.4" height="20" rx="3" fill="#d28e05"/>
+<rect x="489.5" y="62" width="105.7" height="20" rx="3" fill="#3b434b"/>
+<rect x="597.2" y="62" width="228.8" height="20" rx="3" fill="#22a35a"/>
+<text x="606.2" y="77" fill="#fff" font-weight="600">33 %</text>
+<text x="114" y="111" text-anchor="end" fill="#f0f6fc">Rain</text>
+<rect x="128.0" y="96" width="328.8" height="20" rx="3" fill="#e5453b"/>
+<text x="137.0" y="111" fill="#fff" font-weight="600">47 %</text>
+<rect x="458.8" y="96" width="36.5" height="20" rx="3" fill="#d28e05"/>
+<rect x="497.2" y="96" width="151.8" height="20" rx="3" fill="#3b434b"/>
+<rect x="651.1" y="96" width="174.9" height="20" rx="3" fill="#22a35a"/>
+<text x="660.1" y="111" fill="#fff" font-weight="600">25 %</text>
+<text x="114" y="145" text-anchor="end" fill="#f0f6fc">Night</text>
+<rect x="128.0" y="130" width="313.4" height="20" rx="3" fill="#e5453b"/>
+<text x="137.0" y="145" fill="#fff" font-weight="600">45 %</text>
+<rect x="443.4" y="130" width="36.5" height="20" rx="3" fill="#d28e05"/>
+<rect x="481.8" y="130" width="128.8" height="20" rx="3" fill="#3b434b"/>
+<rect x="612.6" y="130" width="213.4" height="20" rx="3" fill="#22a35a"/>
+<text x="621.6" y="145" fill="#fff" font-weight="600">31 %</text>
+<text x="114" y="179" text-anchor="end" fill="#f0f6fc">Fog</text>
+<rect x="128.0" y="164" width="305.7" height="20" rx="3" fill="#e5453b"/>
+<text x="137.0" y="179" fill="#fff" font-weight="600">44 %</text>
+<rect x="435.7" y="164" width="13.4" height="20" rx="3" fill="#d28e05"/>
+<rect x="451.1" y="164" width="90.3" height="20" rx="3" fill="#3b434b"/>
+<rect x="543.4" y="164" width="282.6" height="20" rx="3" fill="#22a35a"/>
+<text x="552.4" y="179" fill="#fff" font-weight="600">41 %</text>
+<text x="114" y="213" text-anchor="end" fill="#f0f6fc">Golden hour</text>
+<rect x="128.0" y="198" width="259.5" height="20" rx="3" fill="#e5453b"/>
+<text x="137.0" y="213" fill="#fff" font-weight="600">37 %</text>
+<rect x="389.5" y="198" width="28.8" height="20" rx="3" fill="#d28e05"/>
+<rect x="420.3" y="198" width="159.5" height="20" rx="3" fill="#3b434b"/>
+<rect x="581.8" y="198" width="244.2" height="20" rx="3" fill="#22a35a"/>
+<text x="590.8" y="213" fill="#fff" font-weight="600">35 %</text>
+<text x="114" y="247" text-anchor="end" fill="#f0f6fc">Sun</text>
+<rect x="128.0" y="232" width="251.8" height="20" rx="3" fill="#e5453b"/>
+<text x="137.0" y="247" fill="#fff" font-weight="600">36 %</text>
+<rect x="381.8" y="232" width="36.5" height="20" rx="3" fill="#d28e05"/>
+<rect x="420.3" y="232" width="121.1" height="20" rx="3" fill="#3b434b"/>
+<rect x="543.4" y="232" width="282.6" height="20" rx="3" fill="#22a35a"/>
+<text x="552.4" y="247" fill="#fff" font-weight="600">41 %</text>
+<text x="114" y="281" text-anchor="end" fill="#f0f6fc">Morning</text>
+<rect x="128.0" y="266" width="213.4" height="20" rx="3" fill="#e5453b"/>
+<text x="137.0" y="281" fill="#fff" font-weight="600">31 %</text>
+<rect x="343.4" y="266" width="21.1" height="20" rx="3" fill="#d28e05"/>
+<rect x="366.5" y="266" width="98.0" height="20" rx="3" fill="#3b434b"/>
+<rect x="466.5" y="266" width="359.5" height="20" rx="3" fill="#22a35a"/>
+<text x="475.5" y="281" fill="#fff" font-weight="600">52 %</text>
+</svg>
