@@ -1,14 +1,17 @@
 """Was each object of the scene drawn, and in the right place?
 
-An object is asked about only in frames where the scene says it can be seen well. In each of them all objects are
-paired with all detections at once, so that each detection stands for one object. It fits an object if their
-outlines agree, or if it is as large and less than an arm's length beside it. Whoever is left over may also be
-somebody who was drawn a few steps from their place. An object is missing where nothing fits it. Where something
-does that stands for a neighbour, or something too faint to be sure of, there is no telling. Nor is there where a
-second model of another kind has been asked and does not agree.
+An object is asked about only in frames where the scene says it can be seen well. A detection fits it if their
+outlines agree, or if it is as large and less than an arm's length beside it. The detections are followed through
+the video first, and each figure stands for one object only, the one whose way it goes: whoever stands in the
+right place for a moment and then walks elsewhere is somebody else. Figures that are left over may also be
+somebody who was drawn a few steps from their place and goes the same way there.
 
-The place of what was found is compared in metres: the bottom edge of the detection is followed along the camera's
-rays down to the height the object stands on.
+An object is missing where nothing fits it. Where something does that stands for a neighbour, or something too
+faint to be sure of, there is no telling. Nor is there if a second model of another kind has been asked and does
+not see the figure in any fair share of the frames.
+
+The place of what was found is compared in metres: the bottom edge of the detection is followed along the
+camera's rays down to the height the object stands on.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from worldgauge import track
 from worldgauge.detect import Detection
 from worldgauge.scene import HEIGHT, WIDTH, Object, Scene, Sight
 
@@ -50,11 +54,12 @@ class Rules:
     lower: float = 0.7  # metres up or down the picture,
     taller: float = 1.7  # and times as high or as low; the three count together
     astray: float = 2.5  # times as far, for one who is left over
-    sure: float = 0.5  # how sure the detector must be of one who is left over, or was never found more clearly
+    sure: float = 0.5  # how sure the detector must be of somebody in a tenth of the frames in which it finds them
     habit: float = 2.0  # what it counts for to have been found for sure in all other frames, if two could be meant
-    shown: float = 0.1  # how much of a place the second model must see somebody in for somebody to be there
+    shown: float = 0.1  # how much of a place the second model must see somebody in for somebody to be there,
+    agreed: float = 0.2  # and in how many of the frames in which somebody was found
     glimpse: float = 0.1  # of an object must be in view before it can be what the detector saw
-    frames: int = 4  # looks at an object before anything is said about it
+    frames: int = 30  # of the video in which it must be in plain view before anything is said about it
     stranger_score: float = 0.6  # how sure the detector must be of something the scene does not have
     stranger_cover: float = 0.3  # and how little of it may lie in the outline of something it does have
 
@@ -146,12 +151,18 @@ class Verdict:
 def asked(scene: Scene, frames: Iterable[int], rules: Rules = Rules()) -> dict[str, list[tuple[int, Sight]]]:
     """The objects that a video of this scene will be asked about, with the frames they are looked at in."""
     out: dict[str, list[tuple[int, Sight]]] = {}
+    frames = sorted(frames)
     for frame in frames:
         kinds = {o.id: o.kind for o in scene.objects(frame)}
         for key, sight in scene.look(frame).items():
             if kinds[key] in MATCHES and in_question(sight, rules):
                 out.setdefault(key, []).append((frame, sight))
-    return {key: looks for key, looks in out.items() if len(looks) >= rules.frames}
+    return {key: looks for key, looks in out.items() if len(looks) * _step(frames) >= rules.frames}
+
+
+def _step(frames: Sequence[int]) -> int:
+    """How many frames of the video each of these stands for."""
+    return int(np.median(np.diff(frames))) if len(frames) > 1 else 1
 
 
 def _matches(thing: Object) -> frozenset[str]:
@@ -186,8 +197,9 @@ def _whole(detections: Sequence[Detection]) -> list[Detection]:
     return kept
 
 
-def _misfit(sight: Sight, height: float, box: np.ndarray, rules: Rules, astray: float) -> float:
-    """How badly a detection fits an object this many metres high. From 1 on it is another one."""
+def _apart(sight: Sight, height: float, box: np.ndarray, rules: Rules) -> np.ndarray:
+    """How far a detection is beside and below an object this many metres high, and how much taller it is, each as
+    a share of what may be."""
     outline = sight.outline
     tall = outline[3] - outline[1]
     metre = tall / height  # in pixels, at that distance
@@ -196,9 +208,13 @@ def _misfit(sight: Sight, height: float, box: np.ndarray, rules: Rules, astray: 
     taller = np.log((box[3] - box[1]) / tall)
     if taller < 0:  # what is hidden cannot be part of the detection
         taller = min(0.0, taller - np.log(sight.visible))
-    parts = aside / rules.aside / astray, lower / rules.lower / astray, taller / np.log(rules.taller)
-    agreement = _agreement(outline, box)
-    return min(float(np.linalg.norm(parts)), 1 - agreement if agreement >= rules.agreement else 1.0)
+    return np.array([aside / rules.aside, lower / rules.lower, taller / np.log(rules.taller)])
+
+
+def _misfit(apart: np.ndarray, outline: np.ndarray, box: np.ndarray, rules: Rules) -> float:
+    """How badly a detection fits an object. From 1 on it is another one."""
+    far, agreement = float(np.linalg.norm(apart)), _agreement(outline, box)
+    return min(far, 1 - agreement) if agreement >= rules.agreement else far
 
 
 def _cheapest(cost: np.ndarray) -> np.ndarray:
@@ -233,69 +249,187 @@ def _cheapest(cost: np.ndarray) -> np.ndarray:
 class _View:
     """What could be meant by what in one frame."""
 
-    keys: list[str]
+    rows: np.ndarray  # the objects, as numbers
     shares: np.ndarray  # how much of each object there is to be seen
     detections: list[Detection]
-    misfit: np.ndarray  # one row for every object
-    astray: np.ndarray  # the same for one who was drawn a few steps from their place
+    tracks: np.ndarray  # the number of the track of every detection
+    apart: np.ndarray  # how far each object is from each detection, in three ways
+    misfit: np.ndarray  # and how badly the two fit
 
 
-def _view(
-    things: Mapping[str, Object], sights: Mapping[str, Sight], found: Sequence[Detection], rules: Rules
-) -> _View:
-    detections = _whole(found)
-    keys = [key for key, sight in sights.items() if sight.visible >= rules.glimpse and things[key].kind in MATCHES]
-    near, far = np.ones((2, len(keys), len(detections)))
-    for i, key in enumerate(keys):
-        sight, height = sights[key], things[key].size[2]
-        for j, d in enumerate(detections):
-            if d.kind in _matches(things[key]):
-                near[i, j] = _misfit(sight, height, d.box, rules, 1)
-                far[i, j] = _misfit(sight, height, d.box, rules, rules.astray)
-    return _View(keys, np.array([sights[key].visible for key in keys]), detections, near, far)
+def _views(
+    keys: Mapping[str, int],
+    things: Sequence[Mapping[str, Object]],
+    sights: Sequence[Mapping[str, Sight]],
+    frames: Sequence[int],
+    seen: Mapping[int, Sequence[Detection]],
+    rules: Rules,
+) -> list[_View]:
+    views, found = [], [_whole(seen[frame]) for frame in frames]
+    for known, sight_of, detections, tracks in zip(
+        things, sights, found, track.follow(frames, found), strict=True
+    ):
+        here = [key for key, s in sight_of.items() if key in keys and s.visible >= rules.glimpse]
+        apart = np.zeros((len(here), len(detections), 3))
+        misfit = np.full(apart.shape[:2], np.inf)
+        for i, key in enumerate(here):
+            sight, thing = sight_of[key], known[key]
+            for j, d in enumerate(detections):
+                if d.kind in _matches(thing):
+                    apart[i, j] = _apart(sight, thing.size[2], d.box, rules)
+                    misfit[i, j] = _misfit(apart[i, j], sight.outline, d.box, rules)
+        rows, shares = (
+            np.array([keys[key] for key in here], int),
+            np.array([sight_of[key].visible for key in here]),
+        )
+        views.append(_View(rows, shares, detections, tracks, apart, misfit))
+    return views
 
 
-def _paired(views: Sequence[_View], misfits: Sequence[np.ndarray], habit: float) -> list[dict[str, int]]:
-    """Which detection stands for each object in every frame. Where two could be meant, the one in plain view comes
+def _paired(
+    views: Sequence[_View], misfits: Sequence[np.ndarray], count: int, rules: Rules
+) -> tuple[np.ndarray, np.ndarray]:
+    """The object that each track stands for, or -1, and how much speaks for that. In every frame an object has one
+    figure at most, and a rider one more for what they ride. Where two could be meant, the one in plain view comes
     before the one behind it, and the one who was found more often and more clearly in the other frames before the
-    one who was not: nobody turns into a neighbour halfway through a video."""
-    looks = Counter(key for view in views for key in view.keys)
-    often: dict[str, float] = dict.fromkeys(looks, 0.0)
-    for _ in range(12):  # it settles after a few
-        pairs = []
-        for view, misfit in zip(views, misfits, strict=True):
-            rows, columns = misfit.shape
-            cost = np.full((rows, columns + rows), np.inf)
-            cost[np.arange(rows), columns + np.arange(rows)] = 0  # to stay without
-            used = np.array([habit * often[key] / looks[key] for key in view.keys])
-            gain = view.shares[:, None] * (1 - misfit + used[:, None])
-            cost[:, :columns] = np.where(misfit < 1, -gain, np.inf)
-            pairs.append({key: int(j) for key, j in zip(view.keys, _cheapest(cost), strict=True) if j < columns})
-        before, often = often, dict.fromkeys(looks, 0.0)
-        for view, some in zip(views, pairs, strict=True):
-            for key, j in some.items():
-                often[key] += view.detections[j].score
-        if often == before:
+    one who was not."""
+    tracks = 1 + max((int(view.tracks.max(initial=-1)) for view in views), default=-1)
+    fit, weight, looks = np.zeros((count, tracks)), np.zeros((count, tracks)), np.zeros(count)
+    for view, misfit in zip(views, misfits, strict=True):
+        known = np.isfinite(misfit) * view.shares[:, None]
+        fit[np.ix_(view.rows, view.tracks)] += known * np.clip(1 - misfit, -1, 1)
+        weight[np.ix_(view.rows, view.tracks)] += known
+        looks[view.rows] += 1
+    mean, may = fit / np.maximum(weight, 1e-9), fit > 0
+    ridden = [np.array([track.GROUPS.get(d.kind) == 1 for d in view.detections], bool) for view in views]
+    while True:
+        often = np.zeros(count)
+        for _ in range(12):  # it settles after a few
+            held, before, often = np.zeros((count, tracks), bool), often, np.zeros(count)
+            for view, below in zip(views, ridden, strict=True):
+                rows, columns = view.rows, view.tracks
+                used = rules.habit * before[rows] / looks[rows]
+                gain = view.shares[:, None] * (mean[np.ix_(rows, columns)] + used[:, None])
+                gain[~may[np.ix_(rows, columns)]] = -np.inf
+                best = np.zeros(len(rows))
+                for part in (~below, below):
+                    some = np.flatnonzero(part)
+                    # Everybody may also stay without.
+                    cost = np.full((len(rows), len(some) + len(rows)), np.inf)
+                    cost[:, : len(some)] = -gain[:, some]
+                    cost[np.arange(len(rows)), len(some) + np.arange(len(rows))] = 0
+                    for i, j in enumerate(_cheapest(cost)):
+                        if j < len(some):
+                            held[rows[i], columns[some[j]]] = True
+                            best[i] = max(best[i], view.detections[some[j]].score)
+                often[rows] += best
+            if (often == before).all():
+                break
+        owner = np.where(held, fit, -np.inf).argmax(0) if tracks else np.zeros(0, int)
+        clash = held & (np.arange(count)[:, None] != owner)
+        if not clash.any():
             break
-    return pairs
+        may &= ~clash  # a figure that two would have at different times is that of the one whom it fits better
+    owner, worth = np.where(held.any(0), owner, -1), np.zeros(tracks)
+    for view in views:
+        share = np.zeros(count)
+        share[view.rows] = view.shares
+        scores = np.array([d.score for d in view.detections])
+        whose = owner[view.tracks]
+        worth[view.tracks] += (whose >= 0) * share[whose] * (mean[whose, view.tracks] + rules.habit * scores)
+    return owner, worth
 
 
-def _pairs(views: Sequence[_View], rules: Rules) -> list[dict[str, int]]:
-    """The same, and then whoever is left over for the objects that were hardly found."""
-    pairs = _paired(views, [v.misfit for v in views], rules.habit)
-    looks, often = Counter(key for v in views for key in v.keys), Counter(key for some in pairs for key in some)
-    misfits = []
-    for v, taken in zip(views, pairs, strict=True):
-        misfit = v.astray.copy()
-        misfit[:, [j for j, d in enumerate(v.detections) if j in taken.values() or d.score < rules.sure]] = 1
-        misfit[[i for i, key in enumerate(v.keys) if key in taken or often[key] >= looks[key] / 2]] = 1
-        misfits.append(misfit)
-    more = _paired(views, misfits, rules.habit)
-    often += Counter(key for some in more for key in some)
-    return [
-        taken | {key: j for key, j in some.items() if often[key] >= looks[key] / 2}
-        for taken, some in zip(pairs, more, strict=True)
-    ]
+def _evidence(whose: Sequence[np.ndarray], views: Sequence[_View], count: int) -> np.ndarray:
+    """How sure the detector is of each track or object, in the best tenth of the frames in which it finds it. One
+    lucky frame is not enough."""
+    every, scores = (
+        np.concatenate([np.zeros(0, int), *whose]),
+        [d.score for view in views for d in view.detections],
+    )
+    return np.array(
+        [np.quantile(np.array(scores)[every == i], 0.9) if (every == i).any() else 0 for i in range(count)]
+    )
+
+
+def _owners(views: Sequence[_View], count: int, rules: Rules) -> list[np.ndarray]:
+    """The object that each detection stands for, or -1: first by the places, then whoever is left over for the
+    objects that were hardly found."""
+    owner, worth = _paired(views, [view.misfit for view in views], count, rules)
+    sure = _evidence([view.tracks for view in views], views, len(owner)) >= rules.sure
+    looks = np.bincount(np.concatenate([np.zeros(0, int), *(view.rows for view in views)]), minlength=count)
+
+    def often(owner: np.ndarray) -> np.ndarray:
+        times = np.zeros(count)
+        for view in views:
+            whose = owner[view.tracks]
+            times[np.intersect1d(whose[whose >= 0], view.rows)] += 1
+        return times
+
+    hardly, misfits = often(owner) < looks / 2, _astray(views, count, len(owner), rules)
+    for view, misfit in zip(views, misfits, strict=True):
+        misfit[~hardly[view.rows]] = np.inf
+        misfit[:, (owner[view.tracks] >= 0) | ~sure[view.tracks]] = np.inf
+    more, value = _paired(views, misfits, count, rules)
+    enough = often(np.where(owner >= 0, owner, more)) >= looks / 2
+    astray = (owner < 0) & (more >= 0) & enough[more]
+    return _one_at_a_time(views, np.where(astray, more, owner), np.where(astray, value, worth))
+
+
+def _astray(views: Sequence[_View], count: int, tracks: int, rules: Rules) -> list[np.ndarray]:
+    """How badly each detection fits an object that may have been drawn a few steps from its place, but goes where
+    the object goes all the same: always as far beside it, and on the same side."""
+    way, weight = np.zeros((count, tracks, 3)), np.full((count, tracks, 1), 1e-9)
+    for view in views:
+        known = (np.isfinite(view.misfit) * view.shares[:, None])[..., None]
+        way[np.ix_(view.rows, view.tracks)] += known * view.apart * (1, 1, 0)  # there is no being taller elsewhere
+        weight[np.ix_(view.rows, view.tracks)] += known
+    way /= weight
+    out = []
+    for view in views:
+        steps = way[np.ix_(view.rows, view.tracks)]
+        far = np.hypot(*(np.linalg.norm(part, axis=-1) for part in (steps / rules.astray, view.apart - steps)))
+        out.append(np.where(np.isfinite(view.misfit), far, np.inf))
+    return out
+
+
+def _one_at_a_time(views: Sequence[_View], owner: np.ndarray, worth: np.ndarray) -> list[np.ndarray]:
+    """The object that each detection stands for. Two figures seen at the same time are not the same one: of those
+    the one stays for which more speaks. Tracks that only touch where one takes over from the other both stay."""
+    there = np.zeros((len(views), len(owner)), bool)
+    below = np.zeros(len(owner), bool)  # what is ridden is seen together with the rider
+    for seen, view in zip(there, views, strict=True):
+        seen[view.tracks] = True
+        below[view.tracks] = [track.GROUPS.get(d.kind) == 1 for d in view.detections]
+    owner, order = owner.copy(), np.argsort(-worth, kind="stable")
+    for i in np.unique(owner[owner >= 0]):
+        for part in (below, ~below):
+            kept: list[int] = []
+            for t in order[(owner[order] == i) & part[order]]:
+                both = (there[:, [t]] & there[:, kept]).sum(0)
+                if (4 * both >= np.minimum(there[:, t].sum(), there[:, kept].sum(0))).any():
+                    owner[t] = -1
+                else:
+                    kept.append(t)
+    out = []
+    for view in views:
+        whose = owner[view.tracks]
+        for i in np.unique(whose[whose >= 0]):
+            for part in (below, ~below):
+                same = np.flatnonzero((whose == i) & part[view.tracks])
+                whose[np.delete(same, worth[view.tracks[same]].argmax()) if len(same) else same] = -1
+        out.append(whose)
+    return out
+
+
+def _joined(detections: Sequence[Detection]) -> Detection | None:
+    """A rider and what they ride, as one."""
+    if len(detections) < 2:
+        return detections[0] if detections else None
+    boxes, shown = np.stack([d.box for d in detections]), [d.shown for d in detections if d.shown is not None]
+    best = max(detections, key=lambda d: d.score)
+    box = np.r_[boxes[:, :2].min(0), boxes[:, 2:].max(0)]
+    return Detection(best.kind, best.score, box, max(shown) if shown else None)
 
 
 def in_question(sight: Sight, rules: Rules) -> bool:
@@ -362,36 +496,44 @@ def judge(
     frames = sorted(seen)
     things = [{o.id: o for o in scene.objects(frame)} for frame in frames]
     sights = [{key: s for key, s in scene.look(frame).items() if s.outline is not None} for frame in frames]
-    views = [_view(*known, seen[frame], rules) for *known, frame in zip(things, sights, frames, strict=True)]
-    pairs = _pairs(views, rules)
-    best: dict[str, float] = {}
-    for view, taken in zip(views, pairs, strict=True):
-        for key, j in taken.items():
-            best[key] = max(best.get(key, 0), view.detections[j].score)
-    for frame, known, sight_of, view, taken in zip(frames, things, sights, views, pairs, strict=True):
+    names = sorted({o.id for known in things for o in known.values() if o.kind in MATCHES})
+    keys = {name: i for i, name in enumerate(names)}
+    views = _views(keys, things, sights, frames, seen, rules)
+    owners = _owners(views, len(names), rules)
+    evidence = _evidence(owners, views, len(names))
+    found: list[dict[int, Detection]] = [{} for _ in names]  # what shows each object, by frame
+    for frame, view, whose in zip(frames, views, owners, strict=True):
+        for i in np.unique(whose[whose >= 0]):
+            found[i][frame] = _joined([view.detections[j] for j in np.flatnonzero(whose == i)])
+    # It is the same figure all along: what both models see in some of the frames is there in the others too.
+    agreed = [np.mean([d.shown is None or d.shown >= rules.shown for d in one.values()] or 0) for one in found]
+    certain = (evidence >= rules.sure) & (np.array(agreed) >= rules.agreed)
+    for frame, known, sight_of, view, whose in zip(frames, things, sights, views, owners, strict=True):
         for key, sight in sight_of.items():
-            thing = known[key]
-            if thing.kind not in MATCHES or not in_question(sight, rules):
+            if key not in keys or not in_question(sight, rules):
                 continue
-            found = view.detections[taken[key]] if key in taken else None
-            shift = _shift(scene, frame, thing, sight.outline, found.box) if found else None
-            rival = None
-            if found:
-                clear = best[key] >= rules.sure and (found.shown is None or found.shown >= rules.shown)
+            thing, i, rival = known[key], keys[key], None
+            if shows := found[i].get(frame):
+                clear, shift = bool(certain[i]), _shift(scene, frame, thing, sight.outline, shows.box)
             else:
-                misfit = view.misfit[view.keys.index(key)]
-                clear = not (misfit < 1).any() and (filled or {}).get(frame, {}).get(key, 0) < rules.shown
-                if (misfit < 1).any():
-                    rival = {j: other for other, j in taken.items()}.get(int(misfit.argmin()))
+                misfit = view.misfit[view.rows == i][0]
+                fits = (misfit < 1).any()
+                # Whoever was there just before and is again just after was only hidden or overlooked.
+                lost = all(any(0 < way * (f - frame) <= track.LOST for f in found[i]) for way in (-1, 1))
+                full = (filled or {}).get(frame, {}).get(key, 0) >= rules.shown
+                clear, shift = not (fits or lost or full), None
+                if fits and (other := whose[misfit.argmin()]) >= 0:
+                    rival = names[other]
             finding = findings.setdefault(key, Finding(key, thing.kind))
-            finding.looks.append(Look(frame, sight.outline, sight.distance, found, shift, clear, rival))
+            finding.looks.append(Look(frame, sight.outline, sight.distance, shows, shift, clear, rival))
         outlines = [sight.outline for sight in sight_of.values()]
         strangers += [
             Stranger(frame, d)
-            for i, d in enumerate(view.detections)
-            if i not in taken.values()
+            for d, one in zip(view.detections, whose, strict=True)
+            if one < 0
             and d.score >= rules.stranger_score
             and d.box[3] - d.box[1] >= rules.height
             and _covered(d.box, outlines) < rules.stranger_cover
         ]
-    return Verdict([f for f in findings.values() if len(f.looks) >= rules.frames], strangers)
+    enough = rules.frames / _step(frames)
+    return Verdict([f for f in findings.values() if len(f.looks) >= enough], strangers)

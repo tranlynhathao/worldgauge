@@ -36,12 +36,14 @@ class Road(Scene):
         return out
 
 
-def drawn(scene: Scene, *, without: str = "", moved: dict[str, tuple[str, float, float]] | None = None):
-    """What a perfect detector finds in a video that shows this scene, or a changed one."""
-    shown = Road(moved) if moved else scene
+def drawn(scene: Scene, *, without: str = "", moved=None, frames=FRAMES):
+    """What a perfect detector finds in a video that shows this scene, or a changed one, or one that changes from
+    frame to frame."""
     kinds = {"Automobile": "car", "Person": "person"}
     seen = {}
-    for frame in FRAMES:
+    for frame in frames:
+        things = moved(frame) if callable(moved) else moved
+        shown = scene if things is None else Road(things)
         of = {o.id: o.kind for o in shown.objects(frame)}
         seen[frame] = [
             Detection(kinds[of[key]], 0.9, sight.outline)
@@ -174,7 +176,9 @@ def test_what_is_too_faint_to_be_sure_of_is_left_open():
     seen = {frame: [replace(d, score=0.3) for d in found] for frame, found in drawn(road).items()}
     [walker] = judge(road, seen).findings
     assert walker.state == "unclear" and all(look.there is None for look in walker.looks)
-    seen[65] = drawn(road)[65]  # seen well once, the others are the same one
+    seen[65] = drawn(road)[65]  # one lucky frame is not enough
+    assert judge(road, seen).findings[0].state == "unclear"
+    seen[75] = drawn(road)[75]  # seen well twice, the others are the same one
     assert judge(road, seen).findings[0].state == "drawn"
 
 
@@ -186,6 +190,79 @@ def test_nothing_is_said_where_the_second_model_disagrees():
         shown = {frame: [replace(d, shown=share) for d in some] for frame, some in found.items()}
         assert {look.there for look in judge(road, shown, filled=filled).findings[0].looks} == {there}
         assert {look.there for look in judge(road, nothing, filled=filled).findings[0].looks} == {missing}
+
+
+def test_who_both_models_see_in_some_frames_is_there_in_the_others():
+    road = Road({"walker": ("Person", 12.0, -4.0)})
+    for confirmed, state in ((1, "unclear"), (3, "drawn")):
+        shown = {
+            frame: [replace(d, shown=0.4 if i < confirmed else 0.0) for d in found]
+            for i, (frame, found) in enumerate(drawn(road).items())
+        }
+        assert judge(road, shown).findings[0].state == state
+
+
+EVERY = range(1, 121, 2)
+
+
+def test_somebody_who_walks_through_the_place_of_another_is_not_them():
+    road = Road({"stands": ("Person", 12.0, 0.0)})
+    # Somebody crosses the road at a metre and a half a second, right through where the other should stand.
+    passing = drawn(road, moved=lambda f: {"walks": ("Person", 12.0, (f - 60) / 16)}, frames=EVERY)
+    [stands] = judge(road, passing).findings
+    assert not any(look.there for look in stands.looks)
+    assert [look.there for look in stands.looks if abs(look.frame - 60) < 6] == [None] * 6
+    assert [look.there for look in stands.looks if abs(look.frame - 60) > 40] == [False] * 20
+
+
+def test_whoever_is_not_seen_for_a_moment_is_neither_there_nor_missing():
+    road = Road({"walker": ("Person", 12.0, -4.0)})
+    seen = drawn(road, frames=EVERY)
+    for frame in range(41, 47, 2):
+        seen[frame] = []
+    [walker] = judge(road, seen).findings
+    assert [look.frame for look in walker.looks if look.there is None] == [41, 43, 45]
+    assert walker.state == "drawn"
+
+
+def test_two_figures_seen_at_the_same_time_are_not_the_same_one():
+    road = Road({"walker": ("Person", 12.0, -4.0)})
+    # Something faint flickers in the place, and somebody stands two steps beside it all the time.
+    seen = drawn(road, moved={"walker": ("Person", 12.0, -5.6)}, frames=EVERY)
+    place = {frame: found[0].box for frame, found in drawn(road, frames=EVERY).items()}
+    beside = {frame: found[0].box for frame, found in seen.items()}
+    for frame in EVERY:
+        if frame % 5 == 0:
+            seen[frame] = [*seen[frame], Detection("person", 0.3, place[frame])]
+    [walker] = judge(road, seen).findings
+    assert walker.state == "drawn"
+    assert all((look.found.box == beside[look.frame]).all() for look in walker.looks)
+
+
+def test_a_rider_and_what_they_ride_are_one():
+    road = Road({"rider": ("Rider", 12.0, -4.0)})
+    seen = {}
+    for frame in FRAMES:
+        left, top, right, bottom = road.look(frame)["rider"].outline
+        middle = (top + bottom) / 2
+        seen[frame] = [
+            Detection("person", 0.9, np.array([left, top, right, middle])),
+            Detection("bicycle", 0.6, np.array([left, middle, right, bottom])),
+        ]
+    [rider] = judge(road, seen).findings
+    assert rider.state == "drawn"
+    assert all(look.found.box == pytest.approx(look.outline) and look.found.score == 0.9 for look in rider.looks)
+
+
+def test_who_is_in_plain_view_for_a_second_is_asked_about():
+    road = Road({"walker": ("Person", 12.0, -4.0)})
+    for frames, asked in (
+        (range(1, 29, 2), 0),
+        (range(1, 31, 2), 1),
+        (range(5, 25, 10), 0),
+        (range(5, 35, 10), 1),
+    ):
+        assert len(judge(road, drawn(road, frames=frames)).findings) == asked
 
 
 @pytest.mark.parametrize(
