@@ -7,7 +7,7 @@ labels know where it stands and how large it is, so the shape comes from them an
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -156,6 +156,35 @@ def overlap(shape: Shape, pose: np.ndarray, view: View, i: int) -> float:
     return float((cover & mine[part]).sum() / max(((cover | mine[part]) & ~others).sum(), 1))
 
 
+def fitted(size: Sequence[float], looks: Sequence[tuple[np.ndarray, View, int]]) -> Shape:
+    """The shape that covers the pixels of a vehicle best. The video may draw it lower than its box, and shorter at
+    either end. Each look is a pose from its box to the camera, a view, and its number there."""
+
+    def made(name: str, *less: float) -> Shape:
+        low, rear, front = less
+        body = shape(name, np.multiply(size, (1 - rear - front, 1, 1 - low)))
+        return replace(body, place=body.place + np.float32([(rear - front) * size[0] / 2, 0, -low * size[2] / 2]))
+
+    def mark(name: str, *less: float) -> float:
+        body = made(name, *less)
+        return np.mean([overlap(body, *look) for look in looks]) - 0.1 * sum(less) - 0.03 * names.index(name)
+
+    names = list(dict.fromkeys([*likely(size), *likely(np.multiply(size, (1, 1, 0.8)))]))
+    marks = {(name, low, 0.0, 0.0): mark(name, low, 0.0, 0.0) for name in names for low in (0.0, 0.16, 0.32)}
+    best = max(marks, key=marks.get)
+    for by in (0.08, -0.04, 0.04):
+        for axis in (1, 2, 3):
+            while True:
+                tried = (*best[:axis], round(best[axis] + by, 2), *best[axis + 1 :])
+                if not 0 <= tried[axis] <= 0.4 or tried in marks:
+                    break
+                marks[tried] = mark(*tried)
+                if marks[tried] < marks[best] + 0.003:
+                    break
+                best = tried
+    return made(*best)
+
+
 def _per_radian(camera: Camera) -> float:
     a, b = camera.project(np.array([[0, 0, 1.0], [0.01, 0, 1.0]]))
     return float(np.linalg.norm(b - a) / 0.01)
@@ -167,7 +196,7 @@ class Paint:
 
     shape: Shape
     looks: list[tuple[float, float]] = field(default_factory=list)  # how much of it was in view, and was a vehicle
-    samples: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = field(default_factory=list)
+    samples: list[tuple[np.ndarray, np.ndarray, np.ndarray, float]] = field(default_factory=list)
 
     def look(self, pose: np.ndarray, view: View, i: int) -> None:
         """Takes what a key frame shows of it. `pose` is from its box to the camera."""
@@ -194,7 +223,7 @@ class Paint:
         seen, x, y, away, faces = (v[good] for v in (seen, x, y, away, faces))
         weight = (view.trust[y, x] * faces / away) ** 3
         covers = self.shape.step * _per_radian(view.camera) / away
-        self.samples.append((seen, weight, view.colour(x, y, covers)))
+        self.samples.append((seen, weight, view.colour(x, y, covers), overlap(self.shape, pose, view, i)))
 
     @property
     def drawn(self) -> float:
@@ -211,9 +240,13 @@ class Paint:
         from scipy.spatial import cKDTree
 
         # A video does not keep a vehicle quite the same, so an average of its frames is blurred. Each frame counts
-        # for a quarter of the next better one: nearly all paint comes from the best frame that saw a spot.
+        # for a quarter of the next better one: nearly all paint comes from the best frame that saw a spot. Where
+        # the video lets the vehicle drive beside its label, the paint would land in the wrong place.
         total, weights = np.zeros((len(self.shape.place), 3)), np.zeros(len(self.shape.place))
-        for rank, (seen, weight, colour) in enumerate(sorted(self.samples, key=lambda s: -s[1].sum())):
+        least = 0.8 * max((fit for *_, fit in self.samples), default=0)
+        fitting = [sample for sample in self.samples if sample[3] >= least]
+        fitting.sort(key=lambda sample: -(sample[3] ** 2) * sample[1].sum())
+        for rank, (seen, weight, colour, _) in enumerate(fitting):
             total[seen] += 0.25**rank * weight[:, None] * colour
             weights[seen] += 0.25**rank * weight
         known = weights > 0

@@ -10,7 +10,8 @@ from __future__ import annotations
 import io
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
+from functools import cached_property
 from itertools import islice, pairwise
 from pathlib import Path
 
@@ -31,6 +32,7 @@ GRAIN = (
 LEAST = 0.05  # the part a Gaussian must have in some pixel of the video to stay
 DRIFT = 0.15  # by which the fit may change a colour
 EDGE = 60  # metres from the car's way, where the ground ends
+FITS = 0.5  # the share of its pixels that a vehicle must cover for the video to show it where its label is
 
 # Classes of Cityscapes, and one of the network's own.
 _GROUND, _THIN, _SKY, _PEOPLE, _VEHICLES = (0, 1, 9), (5, 6, 7), 10, (11, 12, 17, 18), (13, 14, 15, 16)
@@ -74,6 +76,9 @@ class Street:
     around: np.ndarray  # n x 2n x 3, what is seen far away in every direction
     bonnet: np.ndarray  # where the car films itself, and what it throws on the road
     laid: np.ndarray | None = None  # which Gaussians are ground laid by `pave`: only their colour is learned
+    fits: dict[str, np.ndarray] = field(
+        default_factory=dict
+    )  # how well each vehicle covers its pixels, per key frame
 
     @property
     def origin(self) -> np.ndarray:
@@ -93,6 +98,15 @@ class Street:
             objects.append(replace(o, pose=pose))
         return sorted(objects, key=lambda o: np.linalg.norm(o.pose[:3, 3] - eye))
 
+    @cached_property
+    def moving(self) -> set[str]:
+        """Who goes somewhere, and takes their shadow along."""
+        ways: dict[str, list[np.ndarray]] = {}
+        for frame in KEYS:
+            for o in self.scene.objects(int(frame)):
+                ways.setdefault(o.id, []).append(o.pose[:3, 3])
+        return {name for name, way in ways.items() if np.ptp(way, axis=0).max() > 1}
+
     def poses(self, frame: int, *, shown: set[int] | None = None) -> np.ndarray:
         """From every thing to the street, NaN where it is not there. `shown` are key frames, else the nearest."""
         shown = {int(np.abs(KEYS - frame).argmin())} if shown is None else shown
@@ -103,6 +117,13 @@ class Street:
                 poses[i] = now[name]
                 poses[i, :3, 3] -= self.origin if name else 0
         return poses
+
+    def beside(self, frame: int) -> list[int]:
+        """The vehicles that the video shows somewhere else than their labels around this frame."""
+        after = int(np.searchsorted(KEYS, frame))
+        near = {after} if frame in KEYS else {after - 1, after}
+        return [i for i, (name, key) in enumerate(self.things)
+                if key < 0 and name in self.fits and min(self.fits[name][j] for j in near) < FITS]  # fmt: skip
 
     def draw(self, frame: int, camera: np.ndarray | None = None, *, lens=None, far: bool = False, **options):
         """The frame as the car films it, or as another camera would: height x width x 3, from 0 to 1. With `far`
@@ -366,12 +387,16 @@ class View:
     def straight(cls, frame: int, pose: np.ndarray, picture: np.ndarray) -> View:
         return cls(frame, pose, unbent(picture.shape[1], picture.shape[0]), picture)
 
+    def filmed(self, street: Street) -> bool:
+        """Whether it is taken from where the car films, and not from elsewhere."""
+        return bool(np.linalg.norm(self.pose[:3, 3] - street.camera(self.frame)[:3, 3]) < 0.05)
+
     def clear(self, street: Street) -> np.ndarray:
         """Where it shows the street, and not the car that films it."""
         if self.lens is street.scene.camera:
             return ~street.bonnet
         high, wide = self.picture.shape[:2]
-        if np.linalg.norm(self.pose[:3, 3] - street.camera(self.frame)[:3, 3]) > 0.05:
+        if not self.filmed(street):
             return np.ones((high, wide), bool)
         x, y = ((straight(street.scene, wide, high) + 1) * (WIDTH / 2, HEIGHT / 2)).astype(int).transpose(2, 0, 1)
         return ~street.bonnet[y.clip(0, HEIGHT - 1), x.clip(0, WIDTH - 1)]
@@ -557,6 +582,23 @@ def _torn(position: np.ndarray, sky: np.ndarray) -> np.ndarray:
     return between | (ndimage.binary_dilation(sky, np.ones((3, 3))) & ~sky)
 
 
+def _pulled(away: np.ndarray, what: np.ndarray) -> np.ndarray:
+    """Pixels between people and next to them that the network takes to be as close as they are."""
+    from scipy import ndimage
+
+    people, found = np.isin(what, _PEOPLE), np.zeros(what.shape, bool)
+    other = ~people & ~np.isin(what, _GROUND)
+    lumps, _ = ndimage.label(people)
+    for i, (y, x) in enumerate(ndimage.find_objects(lumps), 1):
+        high = y.stop - y.start
+        if high < 12:
+            continue
+        near = np.nanmedian(away[y, x][lumps[y, x] == i])
+        part = np.s_[y.start : y.stop + high // 6, max(x.start - high // 2, 0) : x.stop + high // 2]
+        found[part] |= other[part] & (away[part] > 0.6 * near) & (away[part] < 1.35 * near)
+    return found
+
+
 def _stands(place: np.ndarray, key: np.ndarray, size: float = 0.25, least: int = 5) -> np.ndarray:
     """Whether something was at the same spot in several of the key frames."""
     cells = np.floor(place / size).astype(np.int64) + (1 << 18)
@@ -645,23 +687,19 @@ def _vehicles(street: Street, owners: Sequence[np.ndarray], frames: Mapping[int,
         return seen[j]
 
     sizes = {o.id: o.size for poses in views.values() for _, o, _ in poses}
-    for name, size in sizes.items():  # which kind covers its pixels best, where it is seen best
-        options = vehicle.likely(size)
-        if name in best and len(options) > 1:
-            shapes = [vehicle.shape(option, size) for option in options]
-            looks = sorted(best[name], key=lambda look: -look[0])[:3]
-            marks = [
-                np.mean([vehicle.overlap(s, pose, vehicle.View(camera, frames[f], owners[j], trust), i)
-                         for _, f, j, i, pose in looks]) - 0.03 * k
-                for k, s in enumerate(shapes)
-            ]  # fmt: skip
-            paints[name] = vehicle.Paint(shapes[int(np.argmax(marks))])
-        elif name in best:
-            paints[name] = vehicle.Paint(vehicle.shape(options[0], size))
+    for name, size in sizes.items():
+        if name in best:
+            looks = [(pose, vehicle.View(camera, frames[f], owners[j], trust), i)
+                     for _, f, j, i, pose in sorted(best[name], key=lambda look: -look[0])]  # fmt: skip
+            plain = vehicle.shape(vehicle.likely(size)[0], size)
+            looks.sort(key=lambda look: -vehicle.overlap(plain, *look) * np.sqrt((look[1].owner == look[2]).sum()))
+            paints[name] = vehicle.Paint(vehicle.fitted(size, looks[:3]))
     for j, frame in enumerate(KEYS):
         for i, o, pose in views[int(frame)]:
             if o.id in paints:
                 paints[o.id].look(pose, view(j, int(frame)), i)
+                fits = street.fits.setdefault(o.id, np.full(len(KEYS), np.inf))
+                fits[j] = vehicle.overlap(paints[o.id].shape, pose, view(j, int(frame)), i)
     clouds = {}
     for name, paint in paints.items():
         colour = paint.done() if paint.drawn > 0.3 else None
@@ -727,6 +765,7 @@ def build(
         what, position = classes[j], given["position"][j]
         seen_from = (np.linalg.inv(first) @ pose)[:3, 3]
         torn = _torn(position - seen_from, what == _SKY) & ~np.isin(what, _THIN)
+        torn |= _pulled(np.linalg.norm(position - seen_from, axis=-1), what)
         hidden = bonnet | (shade & np.isin(what, _GROUND))
         reach = np.linalg.norm(position - seen_from, axis=-1).ravel()
         owner = _owners(objects, pose[:3, 3], rays @ pose[:3, :3].T, np.where(bonnet, 0, what).ravel(), reach)
@@ -751,41 +790,30 @@ def build(
         colour = (flat("colour") @ affine[:, :3].T + affine[:, 3]).clip(0, 1)
         thing = np.zeros(len(keep), np.uint16)
         # Next to a labelled vehicle there may be more of it, drawn out of place. It is rebuilt where the label is.
-        moving = np.isin(what, _MOVABLE)
-        for o in objects:
+        moving, whole = np.isin(what, _MOVABLE), ndimage.label(np.isin(classes[j], _VEHICLES))[0].ravel()
+        for i, o in enumerate(objects):
             if o.kind not in SHAPELESS:
                 apart = np.abs((place[moving] - o.pose[:3, 3]) @ o.pose[:3, :3])
-                thing[np.flatnonzero(moving)[(apart < o.size / 2 + (2.5, 1.6, 1)).all(1)]] = 1
+                near = (apart < o.size / 2 + (2.5, 1.6, 1)).all(1)
+                near |= np.isin(whole[keep[moving]], whole[(owner == i) & (whole > 0)]) & (apart < 8).all(1)
+                thing[np.flatnonzero(moving)[near]] = 1
         stays = thing == 0
         keep, what, place, turn, colour = (v[stays] for v in (keep, what, place, turn, colour))
         thing = np.zeros(len(keep), np.uint16)
         clouds.append(Cloud(thing, place, turn, flat("size", keep=keep), opacity.ravel()[keep], colour))
         distances.append(reach[keep])
-        trusts.append(np.ones(len(keep), np.float32) if clean is None else clean[keep].astype(np.float32))
+        sure = np.ones(len(keep), np.float32) if clean is None else clean[keep].astype(np.float32)
+        trusts.append(np.where(_around(street, int(frame), place), 0.02 * sure, sure))
         loose.append(np.isin(what, _MOVABLE))
         ground.append(np.isin(what, _GROUND))
     cloud, away, loose, trust = Cloud.join(clouds), *map(np.concatenate, (distances, loose, trusts))
-    key = np.repeat(np.arange(len(KEYS)), [len(c) for c in clouds])
-    at = np.flatnonzero(loose)
-    at = at[~_stands(cloud.place[at], key[at])]
-    for j in np.unique(key[at]):  # what moves and has no label is only there for a moment
-        cloud.thing[at[key[at] == j]] = ids.setdefault(("", int(j)), len(ids))
-    street.bonnet = _enlarge(shade)
-    for name, cloud_of in _vehicles(street, owners, frames).items():
-        cloud_of.thing[:] = ids.setdefault((name, -1), len(ids))
-        people.append(cloud_of)
-    street.things = list(ids)
-    path = np.stack([street.camera(f)[:3, 3] for f in range(0, FRAMES, 4)])
-    start = path[0] - 7 * first[:3, 2] / np.linalg.norm(first[:3, 2])  # and some way behind, for a view from there
-    path = np.concatenate([np.linspace(start, path[0], 12), path])
-    ground = np.concatenate(ground)
-    off = np.full(len(cloud), np.inf, np.float32)
-    off[ground] = _from_path(cloud.place[ground], path)
-    parts = [merge(cloud[off >= EDGE], away[off >= EDGE], GRAIN, 0.016)]
-    parts += people
+    key, ground = np.repeat(np.arange(len(KEYS)), [len(c) for c in clouds]), np.concatenate(ground)
+    eyes = np.stack([(np.linalg.inv(first) @ street.camera(f))[:3, 3] for f in KEYS])
+    reached = np.linalg.norm(given["position"] - eyes[:, None, None], axis=-1)
+    reached[classes == _SKY] = np.inf
 
-    def gone(place: np.ndarray) -> np.ndarray:
-        through = np.zeros(len(place), bool)
+    def glances(place: np.ndarray) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+        """For every key frame: which of these places it has in view, in which pixels, and how far away."""
         for j, frame in enumerate(KEYS):
             pose = street.camera(frame)
             local = (place - pose[:3, 3]) @ pose[:3, :3]
@@ -795,11 +823,51 @@ def build(
             ).T
             seen = (x >= 0) & (x <= WIDE - 1) & (y >= 0) & (y <= HIGH - 1)
             x, y, ahead = x[seen].round().astype(int), y[seen].round().astype(int), ahead[seen]
-            eye = (np.linalg.inv(first) @ pose)[:3, 3]
-            reached = np.linalg.norm(given["position"][j, y, x] - eye, axis=1)
-            reached[classes[j, y, x] == _SKY] = np.inf
-            through[ahead] |= (reached > 1.3 * np.linalg.norm(local[ahead], axis=1) + 1) & ~bonnet[y, x]
+            clear = ~bonnet[y, x]
+            x, y, ahead = x[clear], y[clear], ahead[clear]
+            yield j, ahead, y, x, np.linalg.norm(local[ahead], axis=1)
+
+    def gone(place: np.ndarray) -> np.ndarray:
+        """Whether some key frame looks right through it."""
+        through = np.zeros(len(place), bool)
+        for j, which, y, x, far in glances(place):
+            through[which] |= reached[j, y, x] > 1.3 * far + 1
         return through
+
+    def passing(place: np.ndarray) -> np.ndarray:
+        """Whether more key frames look right through it than show something there. Pieces of whoever drove on are
+        like that, where the classes take them for something else."""
+        through, there = np.zeros((2, len(place)), np.uint8)
+        for j, which, y, x, far in glances(place):
+            closest, furthest = (f(reached[j], 5)[y, x] for f in (ndimage.minimum_filter, ndimage.maximum_filter))
+            road = ndimage.minimum_filter(np.isin(classes[j], _GROUND), 5)[
+                y, x
+            ]  # it is flat, so its place is known
+            clear = closest > np.where(road, 1.08 * far + 0.3, 1.25 * far + 1)
+            through[which] += clear
+            there[which] += ~clear & (closest < 1.1 * far + 0.5) & (furthest > 0.9 * far - 0.5)
+        return (through > 1) & (through > there)
+
+    at = np.flatnonzero(loose)
+    at = at[~_stands(cloud.place[at], key[at])]
+    for j in np.unique(key[at]):  # what moves and has no label is only there for a moment
+        cloud.thing[at[key[at] == j]] = ids.setdefault(("", int(j)), len(ids))
+    at = np.flatnonzero((cloud.thing == 0) & ~ground)
+    left = np.ones(len(cloud), bool)
+    left[at[passing(cloud.place[at])]] = False
+    cloud, away, trust, ground = (v[left] for v in (cloud, away, trust, ground))
+    street.bonnet = _enlarge(shade)
+    for name, cloud_of in _vehicles(street, owners, frames).items():
+        cloud_of.thing[:] = ids.setdefault((name, -1), len(ids))
+        people.append(cloud_of)
+    street.things = list(ids)
+    path = np.stack([street.camera(f)[:3, 3] for f in range(0, FRAMES, 4)])
+    start = path[0] - 7 * first[:3, 2] / np.linalg.norm(first[:3, 2])  # and some way behind, for a view from there
+    path = np.concatenate([np.linspace(start, path[0], 12), path])
+    off = np.full(len(cloud), np.inf, np.float32)
+    off[ground] = _from_path(cloud.place[ground], path)
+    parts = [merge(cloud[off >= EDGE], away[off >= EDGE], GRAIN, 0.016)]
+    parts += people
 
     laid = 0
     for cell, ring in ((0.09, (0, 9)), (0.18, (9, 26)), (0.36, (26, EDGE))):
@@ -847,13 +915,18 @@ def fit(
     for view in (*(View(f, street.camera(f), street.scene.camera, v) for f, v in frames.items()), *views):
         weight, frame, away = view.clear(street).astype(np.float32), view.frame, np.linalg.inv(view.pose)
         shown = {int(np.flatnonzero(frame == KEYS)[0])} if frame in KEYS else set()
-        if not shown:  # between key frames, what is only there for a moment stands elsewhere: do not learn from it
-            after = int(np.searchsorted(KEYS, frame))
-            only = np.isin(street.cloud.thing, brief)
-            if only.any():
-                poses = away @ street.poses(frame, shown={after - 1, after})
-                cover = view.lens.draw(*street.cloud[only].arrays(), poses, BLUR)[..., 3]
-                weight[ndimage.binary_dilation(cover > 0.02, iterations=8)] = 0
+        # Do not learn from what stands elsewhere in the picture: what is only there for a moment, between its key
+        # frames, and vehicles that the video does not show where their labels are.
+        after = int(np.searchsorted(KEYS, frame))
+        astray = (street.beside(frame) if view.filmed(street) else []) + ([] if shown else brief)
+        only = np.isin(street.cloud.thing, astray)
+        if only.any():
+            poses = away @ street.poses(frame, shown=shown or {after - 1, after})
+            cover = view.lens.draw(*street.cloud[only].arrays(), poses, BLUR)[..., 3]
+            weight[ndimage.binary_dilation(cover > 0.02, iterations=8)] = 0
+        if view.filmed(street):  # nor from shadows, which are somewhere else in the next frame
+            far = street.draw(frame, view.pose, lens=view.lens, far=True)[1][1::2, 1::2]
+            weight[_shaded(street, frame, far, view.pose, view.lens).repeat(2, 0).repeat(2, 1)] = 0
         behind = (street.backdrop(view.pose, view.lens).clip(0, 1) * 255).round().astype(np.uint8)
         ready.append((view.lens, away @ street.poses(frame, shown=shown), view.picture, weight, behind))
     order = np.arange(len(ready))
@@ -926,19 +999,23 @@ def read(path: Path, scene: Scene) -> Street:
     return Street(scene, cloud, things, around, (trust == 0).repeat(2, 0).repeat(2, 1))
 
 
-def _shaded(street: Street, frame: int, away: np.ndarray) -> np.ndarray:
+def _shaded(street: Street, frame: int, away: np.ndarray, pose: np.ndarray, lens: _core.Camera) -> np.ndarray:
     """The ground next to the road users of a frame, in every second pixel. Their shadows go with them."""
-    y, x = np.mgrid[1:HEIGHT:2, 1:WIDTH:2] + 0.5
-    pose = street.camera(frame)
-    place = (
-        street.scene.camera.rays(np.c_[x.ravel(), y.ravel()]) @ pose[:3, :3].T * away.reshape(-1, 1) + pose[:3, 3]
-    )
+    y, x = np.mgrid[1 : lens.height : 2, 1 : lens.width : 2] + 0.5
+    place = lens.rays(np.c_[x.ravel(), y.ravel()]) @ pose[:3, :3].T * away.reshape(-1, 1) + pose[:3, 3]
+    return _around(street, frame, place).reshape(away.shape)
+
+
+def _around(street: Street, frame: int, place: np.ndarray) -> np.ndarray:
+    """Whether a place is on the ground next to a road user, where their shadow may be."""
     near = np.zeros(len(place), bool)
     for thing in street.objects(frame):
         own = (place - thing.pose[:3, 3]) @ thing.pose[:3, :3]
         reach = thing.size[:2] / 2 + (0.6 if thing.kind in SHAPELESS else 1.2)
+        if thing.id in street.moving:
+            reach = reach + 0.6 * thing.size[2]
         near |= (np.abs(own[:, :2]) < reach).all(1) & (np.abs(own[:, 2] + thing.size[2] / 2) < 0.3)
-    return near.reshape(away.shape)
+    return near
 
 
 def details(
@@ -947,7 +1024,7 @@ def details(
     """What the video shows and the Gaussians do not, for the viewer to project back onto them. For every key
     frame, one below the other: half the difference around the middle grey, and at half the size how far away
     everything is, in steps from 1 for a metre to 255 for 400 m and more. It is 0 where a pixel only fits as seen
-    from here: at the edges of things, and where the video shows a road user and the street does not. A last
+    from here: at the edges of things, and where the video and the street do not show the same road user. A last
     picture tells how far to trust the others: not at all where the car films its own bonnet, and only little next
     to it."""
     from scipy import ndimage
@@ -956,10 +1033,7 @@ def details(
     bonnet = ndimage.binary_erosion(street.bonnet, iterations=20, border_value=1)
     apart = ndimage.distance_transform_edt(~bonnet) if bonnet.any() else np.full(bonnet.shape, np.inf)
     left, steps = np.empty((len(KEYS), HEIGHT, WIDTH, 3), np.float16), []
-    users = np.array([bool(name) for name, _ in packed.things])[packed.cloud.thing]
-    white = np.repeat(users[:, None], 3, 1).astype(np.float32)
-    marked = replace(packed, cloud=replace(packed.cloud, colour=white), around=np.zeros((2, 4, 3), np.float32))
-    others = [marked.draw(int(frame), shown={j})[..., 0] > 0.5 for j, frame in enumerate(KEYS)]
+    users, dark = np.array([bool(name) for name, _ in packed.things]), np.zeros((2, 4, 3), np.float32)
     for j, frame in enumerate(KEYS):
         picture, away = packed.draw(int(frame), far=True, shown={j})
         left[j] = frames[frame] / 255 - picture
@@ -967,10 +1041,17 @@ def details(
         edge = np.ptp([ndimage.maximum_filter(step, 5), ndimage.minimum_filter(step, 5)], 0) > 4
         # A road seen at a low angle also changes fast, but evenly.
         flat = np.abs(ndimage.gaussian_laplace(1 / away.clip(1, 400), 1.5)) < 2e-4
+        only_here = edge & ~flat
         if classes is not None:
-            edge |= ndimage.binary_dilation(_enlarge(np.isin(classes[j], _MOVABLE)) & ~others[j], iterations=4)
-        step = np.where(edge & ~flat, 0, step).astype(np.uint8)[1::2, 1::2]
-        steps.append(np.where(_shaded(street, int(frame), away[1::2, 1::2]), 0, step))
+            marks = np.zeros((len(users), 3), np.float32)
+            marks[users, 0], marks[street.beside(int(frame)), 1] = 1, 1
+            marked = replace(packed, cloud=replace(packed.cloud, colour=marks[packed.cloud.thing]), around=dark)
+            user, beside, _ = np.moveaxis(marked.draw(int(frame), shown={j}) > 0.5, 2, 0)
+            other = beside | (_enlarge(np.isin(classes[j], _MOVABLE)) != user)
+            only_here |= ndimage.binary_dilation(other, iterations=4)
+        step = np.where(only_here, 0, step).astype(np.uint8)[1::2, 1::2]
+        shaded = _shaded(street, int(frame), away[1::2, 1::2], street.camera(int(frame)), street.scene.camera)
+        steps.append(np.where(shaded, 0, step))
     # What stays in one place in all pictures while the car drives on is its shade and its mirror image.
     close = np.flatnonzero((apart < 250).any(1))
     if len(close):

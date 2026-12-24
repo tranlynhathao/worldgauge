@@ -79,6 +79,9 @@ def built():
     # The network takes the car to be further away than it is, and does not notice that somebody is there.
     wrong = {13: 1.06, 11: 2.0}
     seen = [(away * np.select([what == k for k in wrong], wrong.values(), 1), c, what) for away, c, what in seen]
+    # At first it sees something in the air that is not there.
+    x, y = ((pixels - (WIDTH / 2 - 120, HEIGHT / 2 - 60)) / (30, 20)).T
+    seen[0][0][ghost := np.hypot(x, y) < 1], seen[0][1][ghost], seen[0][2][ghost] = 9, (1, 0, 1), 2
     place = [rays * away[:, None] @ (p := first @ drive.camera_pose(f))[:3, :3].T + p[:3, 3]
              for f, (away, _, _) in zip(street.KEYS, seen, strict=True)]  # fmt: skip
     size = np.stack([np.minimum(away, 100) / 700 for away, _, _ in seen])
@@ -114,6 +117,34 @@ def test_a_car_moves_on_its_own(built):
         assert (mine.place[:, axis] * side > 0.4 * size[axis]).sum() > 20
     red = np.abs(world.cloud.colour - (0.8, 0.1, 0.1)).max(1) < 0.05
     assert not (red & (world.cloud.thing == 0)).any()
+
+
+def test_what_all_other_frames_look_through_is_left_out(built):
+    world, _ = built
+    assert not (np.abs(world.cloud.colour - (1, 0, 1)).max(1) < 0.3).any()
+
+
+def test_what_is_seen_between_people_is_not_as_close_as_they_are():
+    what, away = np.full((60, 80), 2), np.full((60, 80), 30.0)
+    what[10:50, 30:36] = what[10:50, 50:56] = 11
+    away[10:50, 24:60] = 10  # the wall between them and next to them, and the road at their feet
+    what[45:], away[45:, :24] = 0, 10
+    pulled = street._pulled(away, what)
+    assert pulled[12:44, 36:50].all() and pulled[12:44, 24:30].all()
+    assert not pulled[45:].any() and not pulled[:, :10].any() and not pulled[what == 11].any()
+
+
+def test_a_car_that_the_video_shows_elsewhere_is_neither_learned_from_nor_painted_over(built):
+    world, frames = built
+    astray = replace(world, fits={"car": np.array([1, 0.2, 1, np.inf, 1])})
+    car = world.things.index(("car", -1))
+    assert [astray.beside(f) for f in (0, 10, 30, 45, 60, 75)] == [[], [car], [car], [car], [], []]
+    drive, pixels = Drive(), street._pixels()
+    classes = np.stack([drive.paint(f, pixels)[2].reshape(street.HIGH, street.WIDE) for f in street.KEYS])
+    for shown, share in ((world, 0.6), (astray, 0)):
+        steps = street.details(shown, frames, classes)[1][HEIGHT // 2 : HEIGHT]
+        mine = street._enlarge(classes[1] == 13)[1::2, 1::2]
+        assert (steps[mine] > 0).mean() >= share if share else (steps[mine] > 0).mean() < 0.02
 
 
 def test_somebody_stands_where_their_box_is_although_the_network_missed_them(built):

@@ -72,6 +72,31 @@ def test_the_kind_that_covers_the_pixels_best_is_known(seen):
     assert max(marks, key=marks.get) == "estate" and marks["estate"] > 0.8
 
 
+def test_a_shape_is_as_low_and_as_long_as_the_video_draws_it(seen):
+    shape, pose, view = seen
+    label = np.array(SIZES["estate"]) * (1.2, 1, 1.25)  # its box is larger, and both stand on the ground
+    raised = pose.copy()
+    raised[:3, 3] -= pose[:3, 2] * (SIZES["estate"][2] - label[2]) / 2
+    found = vehicle.fitted(label, [(raised, view, 4)])
+    plain = vehicle.shape(vehicle.likely(label)[0], label)
+    assert vehicle.overlap(found, raised, view, 4) > max(0.8, vehicle.overlap(plain, raised, view, 4) + 0.2)
+    assert found.place[:, 2].min() == pytest.approx(-label[2] / 2, abs=0.1)
+    assert abs(np.ptp(found.place[:, 2]) - np.ptp(shape.place[:, 2])) < 0.25
+
+
+def test_the_paint_comes_from_frames_in_which_it_is_where_its_label_is(seen):
+    shape, pose, view = seen
+    paint, elsewhere = vehicle.Paint(shape), pose.copy()
+    paint.look(pose, view, 4)
+    elsewhere[0, 3] += 1.6  # here the video has it 1.6 m to the left, and closer, so that it counts for more
+    red = vehicle.View(view.camera, np.where((view.owner == 4)[..., None], (200, 20, 20), view.picture),
+                       view.owner, 9 * view.trust)  # fmt: skip
+    paint.look(elsewhere, red, 4)
+    assert paint.samples[1][1].sum() > 2 * paint.samples[0][1].sum()
+    body = shape.shade > 0.9
+    assert (np.abs(paint.done()[body] * 255 - (30, 60, 200)).max(1) < 25).mean() > 0.97
+
+
 def test_a_vehicle_that_the_video_leaves_out_gets_no_paint(seen):
     shape, pose, view = seen
     empty = vehicle.View(view.camera, view.picture, np.full_like(view.owner, -2), view.trust)
