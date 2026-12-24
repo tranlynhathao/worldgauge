@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Builds the demo in build/site: the page and, for every street in streets.json, its videos, labels and verdicts, which
-# are kept in STAGES for the next time. The streets in 3D and their films take machines some hours to make, so they are
-# copied from STREETS.
+# Builds the demo in build/site: the page and, for every street in streets.json or only for ONE, its videos, labels and
+# verdicts, which are kept in STAGES for the next time. The streets in 3D and their films take machines some hours to
+# make, so they are copied from STREETS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 site=build/site stages=${STAGES:-build/stages}
 mkdir -p "$site/stages"
 cp -R web/*.html web/*.css web/*.js web/car.gz web/icon.svg web/fonts "$site/"
-jq -r '.[] | [.name, .set, .clip, .chunk] | @tsv' web/streets.json | while read -r name set clip chunk; do
+jq -r --arg one "${ONE:-}" '.[] | select($one == "" or .name == $one) | [.name, .set, .clip, .chunk] | @tsv' web/streets.json | while read -r name set clip chunk; do
   [ -f "$stages/$name/stage.json" ] || ${WORLDGAUGE:-worldgauge} stage --sample "measurements/$set/sample.csv.gz" \
     --found measurements/streets/found.jsonl.gz --confirmed measurements/streets/confirmed.jsonl.gz \
     --pasted measurements/streets/pasted.jsonl.gz --cutouts measurements/cutouts.png \

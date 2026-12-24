@@ -1,4 +1,5 @@
-# Rebuilds the viewer's streets in 3D, every weather of each, and keeps them with the release `streets`.
+# Rebuilds the viewer's streets, every weather of each, and keeps them with the release `streets`. `street.yml` has the
+# steps for each of them.
 name: Streets
 
 on:
@@ -9,14 +10,6 @@ on:
       keep: { description: Whether the viewer gets them, type: boolean, default: true }
 
 permissions: { contents: read }
-
-concurrency: { group: "streets-${{ github.ref }}", cancel-in-progress: true }
-
-env:
-  CODE: 20a36788e437148951678f644e2fbc5ef70f35ae
-  WEIGHTS: https://huggingface.co/nvidia/instant-nurec/resolve/73536a971c00ff9d505c93815c90ef31414c21da/pth/instant_nurec_pa_front_1.1.0.pth
-  FINER: https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
-  FINER_SHA256: 49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb
 
 jobs:
   list:
@@ -31,50 +24,22 @@ jobs:
           all=$(jq -c '[.[].name + "-" + ("Foggy", "Golden_hour", "Morning", "Night", "Rainy", "Snowy", "Sunny")]' web/streets.json)
           echo "streets=${CHOSEN:-$all}" >> "$GITHUB_OUTPUT"
 
-  rebuild:
+  street:
     needs: list
     name: ${{ matrix.street }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    permissions: { contents: write }
     strategy:
       fail-fast: false
       matrix: { street: "${{ fromJSON(needs.list.outputs.streets) }}" }
-    env: { NAME: "${{ matrix.street }}", STEPS: "${{ inputs.steps || 800 }}" }
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv sync --locked --no-dev
-      - run: uv pip install --torch-backend cpu torch==2.9.1 transformers==4.57.6 scipy==1.16.3
-      - run: |
-          jq -r --arg name "${NAME%-*}" --arg weather "${NAME##*-}" '.[] | select(.name == $name) | "VIDEO=--sample measurements/\(.set)/sample.csv.gz --clip \(.clip) --chunk \(.chunk) --weather \($weather)"' web/streets.json >> "$GITHUB_ENV"
-      - run: uv run --no-sync worldgauge prepare $VIDEO --out given.npz
-      - run: |
-          git clone -q https://github.com/NVIDIA/instant-nurec && git -C instant-nurec checkout -q "$CODE"
-          curl -sSfL --retry 5 -o weights.pth "$WEIGHTS"
-          uv run rebuild/network.py --code instant-nurec --weights weights.pth --inputs given.npz --out network.npz
-      - run: uv run --no-sync worldgauge rebuild $VIDEO --network network.npz --steps "$STEPS" --out "streets/$NAME.street" --look "look/$NAME.jpg"
-      - run: |
-          curl -sSfL --retry 5 -o finer.pth "$FINER" && echo "$FINER_SHA256  finer.pth" | sha256sum -c
-          uv run rebuild/sharpen.py --weights finer.pth --inputs given.npz --out "streets/$NAME.fine"
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with: { name: "street-${{ matrix.street }}", path: streets, retention-days: 7 }
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with: { name: "look-${{ matrix.street }}", path: look, retention-days: 7 }
+    uses: ./.github/workflows/street.yml
+    with: { street: "${{ matrix.street }}", steps: "${{ inputs.steps }}", keep: "${{ inputs.keep }}" }
 
-  keep:
-    needs: rebuild
-    if: inputs.keep
+  show:
+    needs: street
+    if: ${{ !cancelled() && inputs.keep }}   # one street that failed does not hold up the others
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions: { contents: write, actions: write }
-    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    timeout-minutes: 5
+    permissions: { actions: write }
     steps:
-      - uses: actions/download-artifact@v7
-        with: { pattern: "street-*", path: streets, merge-multiple: true }
-      - run: |
-          gh release view streets > /dev/null 2>&1 || gh release create streets --title "Streets in 3D" --latest=false \
-            --notes "The viewer's streets, rebuilt from the generated videos of Cosmos-Drive-Dreams (NVIDIA, CC BY 4.0). Built on NVIDIA Cosmos."
-          gh release upload streets streets/* --clobber
-          gh workflow run pages.yml
+      - run: gh workflow run pages.yml
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
