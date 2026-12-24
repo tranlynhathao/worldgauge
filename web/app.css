@@ -64,8 +64,9 @@ tbody tr:hover, tbody tr[aria-selected=true] { background: var(--line); }
 td small { color: var(--soft); font-size: 14px; margin-left: 6px; }
 .now { background: light-dark(#f1f3f4, #202427); }
 i { display: inline-block; width: 13px; height: 13px; border-radius: 50%; vertical-align: -1px; }
-.found { background: var(--found); } .partly { border: 3px solid var(--partly); } .gone { background: var(--gone); border-radius: 2px; } .unclear { color: var(--soft); font: 600 14px/13px inherit; font-style: normal; text-align: center; }
-.key { margin: 12px 24px; color: var(--soft); font-size: 14px; } .key i { margin: 0 4px 0 12px; } .key i:first-child { margin-left: 0; }
+.found { background: var(--found); } .partly { border: 3px solid var(--partly); } .gone { background: var(--gone); border-radius: 2px; } .either { background: linear-gradient(135deg, var(--found) 44%, #0000 44% 56%, var(--gone) 56%); border-radius: 2px; } .unclear { color: var(--soft); font: 600 14px/13px inherit; font-style: normal; text-align: center; }
+#proof { margin: 0 24px 12px; } #proof img { width: 100%; height: auto; display: block; } #proof figcaption { margin-top: 6px; color: var(--soft); font-size: 14px; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 12px 24px; color: var(--soft); font-size: 14px; } .key span { white-space: nowrap; } .key i { margin-right: 4px; }
 footer { margin: 20px 24px 28px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--soft); font-size: 14px; }
 footer p { margin: 0 0 8px; } a { color: inherit; }
 @media (max-width: 1280px) { .bar { flex-wrap: wrap; } #time { flex-basis: calc(100% - 70px); } }
@@ -74,6 +75,6 @@ footer p { margin: 0 0 8px; } a { color: inherit; }
   #stage { height: 82svh; min-height: 480px; } aside { border: 0; overflow: visible; } #picture { position: relative; }
   header { padding: 14px 16px 50px; } header p { font-size: 15px; } #street { margin-top: 8px; }
   #controls { inset: auto 10px 10px; gap: 6px; } .bar { gap: 6px; } .choice button { padding: 4px 9px; min-height: 42px; font-size: 15px; } .pair { gap: 6px; }
-  #said { margin-inline: 18px; font-size: 18px; } .key, footer { margin-inline: 18px; } #table { padding: 0 6px; }
+  #said { margin-inline: 18px; font-size: 18px; } .key, #proof, footer { margin-inline: 18px; } #table { padding: 0 6px; }
 }
 @media (max-width: 430px) { .pair .choice button { padding: 4px 6px; font-size: 13.5px; } }

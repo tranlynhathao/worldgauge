@@ -10,6 +10,7 @@ cp -R web/*.html web/*.css web/*.js web/car.gz web/icon.svg web/fonts "$site/"
 jq -r '.[] | [.name, .set, .clip, .chunk] | @tsv' web/streets.json | while read -r name set clip chunk; do
   [ -f "$stages/$name/stage.json" ] || ${WORLDGAUGE:-worldgauge} stage --sample "measurements/$set/sample.csv.gz" \
     --found measurements/streets/found.jsonl.gz --confirmed measurements/streets/confirmed.jsonl.gz \
+    --pasted measurements/streets/pasted.jsonl.gz --cutouts measurements/cutouts.png \
     --clip "$clip" --chunk "$chunk" --data "${DATA:-data}" --out "$stages/$name" < /dev/null
   mkdir -p "$site/stages/$name" && cp "$stages/$name"/* "$site/stages/$name/"
   for file in "${STREETS:-streets}/$name"-*; do cp "$file" "$site/stages/$name/${file##*/"$name"-}"; done
