@@ -185,7 +185,7 @@ async function start() {
       $('said').textContent = `${KINDS[o.kind]}, ${o.near.toFixed(0)} m away at the closest: ${a ? `found in ${seen} of the ${a.looks.length} frames looked at here, and ` : ''}not found in ${none} of the ${Object.keys(o.asked).length} videos.${freely(o)}`;
     } else {
       const lost = here.filter(x => x.kind === 'Person' || x.kind === 'Rider').length;
-      $('said').textContent = here.length ? `${here.length} of the ${asked.length} road users that should be in plain view were not found in this video${lost === here.length ? ', all of them people' : lost ? `, ${lost} of them people` : ''}.` : `All ${asked.length} road users that should be in plain view were found in this video.`;
+      $('said').textContent = here.length ? `${here.length} of the ${asked.length} road users that should be in plain view ${here.length === 1 ? 'was' : 'were'} not found in this video${!lost ? '' : here.length === 1 ? ', a person' : lost === here.length ? ', all of them people' : `, ${lost} of them ${lost === 1 ? 'a person' : 'people'}`}.` : `All ${asked.length} road users that should be in plain view were found in this video.`;
     }
   }
   function table() {
