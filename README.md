@@ -42,17 +42,17 @@ uv sync
 curl -Lo model.onnx https://huggingface.co/onnx-community/dfine_x_obj2coco-ONNX/resolve/main/onnx/model.onnx
 
 uv run worldgauge sample --index index/videos.csv.gz --stretches 2 --seed 7 --out sample.csv.gz
-uv run worldgauge detect --sample sample.csv.gz --model model.onnx --out found/all.jsonl
+uv run worldgauge detect --sample sample.csv.gz --every 2 --closer --model model.onnx --out found/all.jsonl
 uv run worldgauge judge --found found --out findings.jsonl
 ```
 
-`sample` draws stretches of road, `detect` finds the road users in their videos (about two minutes a video on two CPU cores), and `judge` compares them with the scene. Only the videos in the sample are downloaded.
+`sample` draws stretches of road, `detect` finds the road users in every second frame of their videos, with a closer look where the scene has somebody small (about a quarter of an hour a video on four CPU cores), and `judge` compares them with the scene. Only the videos in the sample are downloaded.
 
 A second model can be asked as well, so that nobody is called missing on the word of one alone. It takes about half a minute a frame:
 
 ```sh
 uv pip install torch transformers scipy
-uv run --no-sync worldgauge segment --sample sample.csv.gz --out segments
+uv run --no-sync worldgauge segment --sample sample.csv.gz --every 2 --out segments
 uv run worldgauge confirm --found found --segments segments --out confirmed.jsonl.gz
 uv run worldgauge judge --found found --confirmed confirmed.jsonl.gz --out findings.jsonl
 ```
@@ -73,7 +73,7 @@ python3 -m http.server -d build/site
 
 **What the camera should see.** Rays go through the car's wide-angle lens at every labelled box. This tells which objects are in the picture, how large they are, and which of them another object hides. Only those that can be seen well are asked about.
 
-**What was drawn.** Two models of different kinds look at the video: a detector, [D-FINE](https://github.com/Peterande/D-FINE), which finds the road users, and [OneFormer](https://huggingface.co/shi-labs/oneformer_cityscapes_swin_large), which says what every pixel shows. All objects of a video are then paired with all that was found in it at once. One figure stands for one person only, the one in plain view comes before the one behind, and nobody turns into their neighbour halfway through. Somebody is missing when both models see nobody in their place in at least three quarters of the frames. Where the models disagree, or a neighbour could be meant, the answer is that it cannot be told. The bottom edge of whoever was found is followed along its ray to the ground, which gives their distance from where they should stand in metres, with the doubt that three pixels make.
+**What was drawn.** Two models of different kinds look at every second frame of the video: a detector, [D-FINE](https://github.com/Peterande/D-FINE), which finds the road users, and [OneFormer](https://huggingface.co/shi-labs/oneformer_cityscapes_swin_large), which says what every pixel shows. What the detector found is followed from frame to frame, and all objects of the scene are then paired with all figures in the video at once. A figure stands for one road user only, the one whose way it goes, so nobody who walks through somebody's place counts as them, and the one in plain view comes before the one behind. What both models see in a fair share of the frames is there in the others too, as it is the same figure. Somebody is missing when both see nobody in their place in at least three quarters of the frames. Where the models disagree, where something is too faint to be sure of, or where a neighbour could be meant, the answer is that it cannot be told. The bottom edge of whoever was found is followed along its ray to the ground, which gives their distance from where they should stand in metres, with the doubt that three pixels make.
 
 **Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels. And the labels say nothing of trees and walls, but the LiDAR of the real drive does: its beams tell whether anything stood before the object that day.
 

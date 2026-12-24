@@ -79,6 +79,8 @@ async function start() {
     await new Promise((done, fail) => { element.onloadeddata = done; element.onerror = () => fail(new Error(`The ${weather} video cannot be played`)); });
     return element;
   })();
+  /** The look taken closest to this frame, if it is close enough to say anything about it. */
+  const nearest = (looks, frame) => { const far = looks.map(([at]) => Math.abs(at - frame)), least = Math.min(...far); return least <= 5 ? far.indexOf(least) : -1; };
   /** How far what was found lies from where it should be, between the frames that were looked at. */
   function offset(a, frame) {
     const known = a.looks.map(([at], i) => [at, a.boxes[i]]).filter(([, box]) => box), before = known.findLast(([at]) => at <= frame) ?? known[0], after = known.find(([at]) => at >= frame) ?? known.at(-1);
@@ -97,7 +99,7 @@ async function start() {
     const frame = clamp(Math.floor(screen.currentTime*stage.rate), 0, last), eye = pose(0, frame);
     paper.clearRect(0, 0, 1280, 704); paper.lineJoin = 'round';
     for (const o of asked) {   // only while the road user should be in plain view: around whoever is there, or where nobody is
-      const m = pose(o.row, frame), chosen = state.chosen === o, a = o.asked[state.weather], i = a?.looks.findIndex(([at]) => Math.abs(at - frame) <= 5) ?? -1; if (!m || i < 0) continue;
+      const m = pose(o.row, frame), chosen = state.chosen === o, a = o.asked[state.weather], i = a ? nearest(a.looks, frame) : -1; if (!m || i < 0) continue;
       const there = a.looks[i][1], ink = there ? 'found' : there === false && level(a) !== 'found' ? level(a) : 'unclear'; if (ink === 'unclear' && !chosen) continue;
       const seen = p => { const d = put(m, p).map((v, k) => v - eye[4*k + 3]); return [0, 1, 2].map(i => d[0]*eye[i] + d[1]*eye[4 + i] + d[2]*eye[8 + i]); };
       const at = o.edges.flatMap(([a, b]) => Array.from({ length: 7 }, (_, i) => lens.project(seen(a.map((v, k) => v + (b[k] - v)*i/6))))).filter(Boolean); if (!at.length) continue;

@@ -10,6 +10,7 @@ on:
       - src/worldgauge/judge.py
       - src/worldgauge/lidar.py
       - src/worldgauge/stage.py
+      - src/worldgauge/track.py
       - .github/workflows/pages.yml
   workflow_dispatch:
 
@@ -28,7 +29,7 @@ jobs:
       - uses: actions/cache@v5
         with:
           path: build/stages
-          key: stages-${{ hashFiles('web/streets.json', 'src/worldgauge/stage.py', 'src/worldgauge/lidar.py', 'src/worldgauge/judge.py', 'src/worldgauge/cli.py', 'measurements/*/*.jsonl.gz') }}
+          key: stages-${{ hashFiles('web/streets.json', 'src/worldgauge/stage.py', 'src/worldgauge/lidar.py', 'src/worldgauge/judge.py', 'src/worldgauge/track.py', 'src/worldgauge/cli.py', 'measurements/*/*.jsonl.gz') }}
       - run: uv sync --locked --no-dev
       - run: gh release download streets --dir streets --pattern "*.street" --pattern "*.webp" --pattern "*.fine" --pattern "*.road" --pattern "*.film"
         env: { GH_TOKEN: "${{ github.token }}" }
