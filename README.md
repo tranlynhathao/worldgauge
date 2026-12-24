@@ -6,7 +6,7 @@ Checks generated driving worlds against the 3D scenes they were made from, objec
 
 **[Walk through three of the streets in the browser](https://tranlynhathao.github.io/worldgauge/)**
 
-World models such as NVIDIA Cosmos turn a labelled 3D scene into video, and that video trains the perception of cars and robots. A pedestrian who is in the labels but not in the picture teaches the wrong thing. Worldgauge finds such cases: for every car and person in the scene it works out where the camera should see them, looks there, and says whether they were drawn and how many metres off.
+World models such as NVIDIA Cosmos turn a labelled 3D scene into video, and that video trains the perception of cars and robots. A pedestrian who is in the labels but not in the picture teaches the wrong thing. Worldgauge finds such cases: for every car and person in the scene it works out where the camera should see them, looks there, and says whether they were drawn and how many metres off. Then it writes the labels again so that they fit the video.
 
 It runs on [Cosmos-Drive-Dreams](https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicle-Cosmos-Drive-Dreams), in which each of 12,000 stretches of road was drawn in seven kinds of weather and light.
 
@@ -81,6 +81,14 @@ uv run --no-sync worldgauge paste --sample sample.csv.gz --found found --confirm
 uv run worldgauge judge --found found --confirmed confirmed.jsonl.gz --pasted pasted.jsonl --out findings.jsonl
 ```
 
+`repair` writes the labels again, so that a detector can be trained with the videos and does not learn to see people where there are none:
+
+```sh
+uv run worldgauge repair --judged findings.jsonl --out repaired
+```
+
+For every video this gives the scene's label files without whoever is missing, and in `boxes.json` the boxes in the picture, in the form of COCO. Each box lies around the figure that was found, which may be a step beside its label. What there is no telling of is marked as a crowd, which COCO's tools neither reward nor punish. In the 21 videos of the viewer, the labels put 5,243 boxes on people who should be in plain view. 2,472 of them go, because Cosmos drew nobody there.
+
 `witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
 
 The viewer shows a street of the generated video in 3D, and in red whoever is missing from it. It takes the finished streets from this repository's release and needs [jq](https://jqlang.org) to build:
@@ -107,7 +115,7 @@ python3 -m http.server -d build/site
 
 ## Next to other tools
 
-NVIDIA's own [Cosmos Evaluator](https://github.com/NVIDIA/cosmos-evaluator) has an objects check built on the same idea: project the labelled boxes into the video and see whether the object is there, with a segmentation model. It also checks lanes, signs and traffic lights, and runs as a service. [WorldLens](https://arxiv.org/abs/2512.10958) and [Orbia](https://arxiv.org/abs/2610.20693) score whole world models rather than single objects.
+NVIDIA's own [Cosmos Evaluator](https://github.com/NVIDIA/cosmos-evaluator) has an objects check built on the same idea: project the labelled boxes into the video and see whether the object is there, with a segmentation model. It also checks lanes, signs and traffic lights, and runs as a service. [WorldLens](https://arxiv.org/abs/2512.10958) and [Orbia](https://arxiv.org/abs/2610.20693) score whole world models rather than single objects. [GenLPO](https://arxiv.org/abs/2611.38965) finds whom a model left out with a 3D detector, and trains the model with that.
 
 Its rule for scoring an object is published, so the same 200 judged looks can tell how the two ways compare. The model here is [OneFormer](https://huggingface.co/shi-labs/oneformer_cityscapes_swin_large) and not NVIDIA's, whose licence does not allow results to be published: **these are not the results of their tool.** An object counts as drawn from a score of 0.3, below which their documentation says it may be missing.
 
@@ -120,7 +128,7 @@ Its rule for scoring an object is published, so the same 200 judged looks can te
 
 In the right place, the published rule did a little better on people and Worldgauge on vehicles. When an object just beside its place counts too, the published rule was ahead on both: it agreed with the person in 85 % against 79 % of the looks at people, and in 91 % against 86 % at vehicles. In none of these are 200 looks enough to tell the difference from chance. `overlap` makes the scores and `compare` the table.
 
-What Worldgauge adds is how far such an answer can be trusted. It counts its own mistakes with people who are made up and people who are pasted in, gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, and corrects the result by what a person saw.
+What Worldgauge adds is how far such an answer can be trusted. It counts its own mistakes with people who are made up and people who are pasted in, gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, corrects the result by what a person saw, and repairs the labels.
 
 ## Layout
 

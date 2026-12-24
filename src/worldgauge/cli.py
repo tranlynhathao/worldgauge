@@ -14,7 +14,21 @@ from pathlib import Path
 
 import numpy as np
 
-from worldgauge import archive, check, cosmos, decoy, detect, judge, lidar, overlap, paste, road, stage, street
+from worldgauge import (
+    archive,
+    check,
+    cosmos,
+    decoy,
+    detect,
+    judge,
+    lidar,
+    overlap,
+    paste,
+    repair,
+    road,
+    stage,
+    street,
+)
 from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Scene
 
 _CLOSER = judge.Rules(share=0.3, height=16, margin=0)  # who is worth a closer look
@@ -173,6 +187,26 @@ def _judge(args: argparse.Namespace) -> None:
     with ThreadPoolExecutor(8) as pool, args.out.open("w") as out:
         for rows in pool.map(lambda verdict: verdict(), _verdicts(args, cosmos.Store(args.data)).values()):
             out.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+def _repair(args: argparse.Namespace) -> None:
+    """The labels of every video without whoever it does not show, and the boxes of the others in the picture."""
+    judged: dict[cosmos.Video, list[dict]] = {}
+    for row in _rows(args.judged):
+        judged.setdefault(cosmos.Video(row["clip"], row["chunk"], row["weather"]), []).append(row)
+    store = cosmos.Store(args.data)
+    (args.out / "labels").mkdir(parents=True, exist_ok=True)
+
+    def one(video: cosmos.Video) -> list[tuple[cosmos.Video, int, list[dict]]]:
+        said = {row["object"]: row["state"] for row in judged[video] if "object" in row}
+        tar = repair.labels(store.label("all_object_info", video.clip), video, said)
+        (args.out / f"labels/{video}.tar").write_bytes(tar)
+        found = repair.boxes(store.scene(video.clip, video.chunk), judged[video])
+        return [(video, frame, here) for frame, here in found.items()]
+
+    with ThreadPoolExecutor(4) as pool:
+        frames = itertools.chain.from_iterable(pool.map(one, sorted(judged)))
+        (args.out / "boxes.json").write_text(json.dumps(repair.coco(frames)))
 
 
 def _witness(args: argparse.Namespace) -> None:
@@ -634,6 +668,12 @@ def main() -> None:
     verdict.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     verdict.add_argument("--out", type=Path, required=True)
     verdict.set_defaults(run=_judge)
+
+    mended = commands.add_parser("repair", help="write the labels without whoever the videos do not show")
+    mended.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
+    mended.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    mended.add_argument("--out", type=Path, required=True, help="a folder")
+    mended.set_defaults(run=_repair)
 
     witness = commands.add_parser("witness", help="ask the real car's LiDAR what hid the objects")
     witness.add_argument("--judged", type=Path, required=True, help="the output of `judge`")
