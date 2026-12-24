@@ -68,7 +68,8 @@ async function start() {
 
   // ------------------------------------------------------------ the video
 
-  const paper = $('video').getContext('2d'), videos = {}; let screen = null;
+  const paper = $('video').getContext('2d'), videos = {};
+  let screen = null, leads = null;   // the video to show, and the same while it keeps the time: it cannot be moved without a jerk
   const video = weather => videos[weather] ??= (async () => {
     const element = document.createElement('video');
     Object.assign(element, { muted: true, playsInline: true, preload: 'auto', src: URL.createObjectURL(await get(folder + weather + '.mp4', 'blob')) });
@@ -77,9 +78,9 @@ async function start() {
   })();
   function film() {
     if (!screen) return;
-    const now = (state.at + .5)/stage.rate, playing = state.playing && state.at < last - 1;
-    if (Math.abs(screen.currentTime - now) > (playing ? .15 : .02) && !screen.seeking) screen.currentTime = now;
-    if (playing === screen.paused) playing ? screen.play().catch(() => {}) : screen.pause();
+    const now = (state.at + .5)/stage.rate, off = Math.abs(screen.currentTime - now);
+    if (!state.playing || leads !== screen) { if (off > (state.playing ? .3 : .02) && !screen.seeking) screen.currentTime = now; leads = state.playing && off <= .3 ? screen : null; }
+    if (state.playing === screen.paused) state.playing ? screen.play().catch(() => {}) : screen.pause();
     screen.playbackRate = SPEED; if (screen.readyState < 2) return;
     const frame = clamp(Math.floor(screen.currentTime*stage.rate), 0, last), eye = pose(0, frame);
     paper.drawImage(screen, 0, 0, 1280, 704); paper.lineJoin = 'round';
@@ -345,7 +346,10 @@ async function start() {
       if (slow > 25 && now.sharp > .55) { now.sharp *= .82; now.wait *= 2; slow = quick = 0; } else if (quick > now.wait && now.sharp < 1) { now.sharp = Math.min(1, now.sharp/.82); slow = quick = 0; }
     }
     rests = quiet; if ((rests ? 1 : now.sharp) !== was) { const moves = dirty; fit(); dirty = moves || !rests; }
-    if (state.playing) { state.at += seconds*stage.rate*SPEED; if (state.at >= last) { state.at = 0; state.side = 0; view.aim = null; } $('time').value = state.at; dirty = true; }
+    if (state.playing) {
+      const ahead = leads && !leads.seeking && !leads.paused ? leads.currentTime*stage.rate - .5 - state.at : 0; state.at += seconds*stage.rate*SPEED + (Math.abs(ahead) > 12 ? ahead : ahead*(1 - Math.exp(-seconds*3)));
+      if (state.at >= last || leads?.ended) { state.at = 0; state.side = 0; view.aim = leads = null; } $('time').value = state.at; dirty = true;
+    }
     if (wave) { wave.began ??= time; const t = (time - wave.began)/2600; wave.radius = 150*t*t*t + 14*t; wave.done = t; if (t >= 1) wave = null; dirty = true; }
     const old = camera; camera = move(seconds); bounce(seconds);
     if (old && camera.eye.concat(camera.ahead).some((v, i) => Math.abs(v - old.eye.concat(old.ahead)[i]) > 2e-4)) dirty = true;

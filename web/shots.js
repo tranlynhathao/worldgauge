@@ -71,7 +71,7 @@ export class Shots {
       const map = this.ready.get(k); if (!map || this.held[k & 1] === k) continue;
       gl.bindTexture(gl.TEXTURE_2D, this.textures[k & 1]); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, map); map.close(); this.ready.delete(k); this.held[k & 1] = k;
     }
-    const near = this.held.filter(k => k >= 0 && Math.abs(k - time) < 4).sort((a, b) => a - b); if (!near.length) return null;
+    const near = this.held.filter(k => k >= 0 && Math.abs(k - time) < (playing ? 12 : 4)).sort((a, b) => a - b); if (!near.length) return null;
     const [a, b] = [near[0], near[near.length - 1]];
     return { pictures: [a, b].map(k => this.textures[k & 1]), stood: [a, b].map(k => this.stood[k]), fit: this.fit, part: a === b ? 0 : Math.min(1, Math.max(0, (time - a)/(b - a))) };
   }
