@@ -1,0 +1,128 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["fast-simplification==0.1.12", "numpy", "scipy"]
+# ///
+"""Makes the viewer's car, web/car.gz, out of the Car Concept model of the glTF Sample Assets.
+
+The model is by Eric Chadwick, (c) 2024 Darmstadt Graphics Group GmbH, CC BY 4.0. Its textures, which carry logos,
+its interior and most of its triangles are left out.
+
+    uv run rebuild/car.py CarConcept.glb web/car.gz
+"""
+
+import gzip
+import json
+import struct
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import fast_simplification
+import numpy as np
+from scipy.spatial import cKDTree
+
+# The viewer's materials by the names of the model's, and how many triangles each part of them keeps at most.
+KINDS = {
+    "Paint 1 Carmine": (0, 4000), "Paint 2 Carmine": (1, 1200), "Glass": (2, 900),
+    "Rim1": (3, 420), "Rim2": (3, 130),
+    "Disc": (3, 60), "Mirror": (2, 40), "Tireside": (4, 140), "Tiretread": (4, 90), "Mechanical": (5, 200),
+    None: (5, 140), "Brakelight": (6, 224), "Headlight": (7, 200), "Signallight": (8, 100),
+}  # fmt: skip
+HIDDEN = ("Interior", "Engine", "Axles", "License", "Wipers")
+
+
+def read(path: Path) -> list[tuple[str, str | None, np.ndarray, np.ndarray, np.ndarray]]:
+    """Every part: its name, its material, its corners and which way they face, and its triangles."""
+    data = path.read_bytes()
+    size = struct.unpack("<I", data[12:16])[0]
+    model, blob = json.loads(data[20 : 20 + size]), data[28 + size :]
+
+    def values(i: int) -> np.ndarray:
+        a = model["accessors"][i]
+        kind = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}[a["componentType"]]
+        wide = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[a["type"]]
+        view = model["bufferViews"][a["bufferView"]]
+        start, step = view.get("byteOffset", 0) + a.get("byteOffset", 0), view.get("byteStride", 0)
+        row = np.dtype(kind).itemsize * wide
+        raw = np.frombuffer(blob, np.uint8, (a["count"] - 1) * (step or row) + row, start)
+        rows = np.lib.stride_tricks.as_strided(raw, (a["count"], row), (step or row, 1))
+        return np.ascontiguousarray(rows).view(kind).reshape(a["count"], wide)
+
+    parts = []
+
+    def walk(i: int, above: np.ndarray) -> None:
+        node = model["nodes"][i]
+        if "matrix" in node:
+            own = np.array(node["matrix"], float).reshape(4, 4).T
+        else:
+            x, y, z, w = node.get("rotation", (0, 0, 0, 1))
+            own = np.eye(4)
+            own[:3, :3] = [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+            ]
+            own[:3, :3] *= node.get("scale", (1, 1, 1))
+            own[:3, 3] = node.get("translation", (0, 0, 0))
+        own = above @ own
+        for part in model["meshes"][node["mesh"]]["primitives"] if "mesh" in node else ():
+            name = node.get("name") or model["meshes"][node["mesh"]].get("name") or "?"
+            facing = values(part["attributes"]["NORMAL"]) @ np.linalg.inv(own[:3, :3])
+            place = values(part["attributes"]["POSITION"]) @ own[:3, :3].T + own[:3, 3]
+            kind = model["materials"][part["material"]].get("name")
+            parts.append((name, kind, place, facing, values(part["indices"]).reshape(-1, 3).astype(np.int64)))
+        for child in node.get("children", ()):
+            walk(child, own)
+
+    for root in model["scenes"][model.get("scene", 0)]["nodes"]:
+        walk(root, np.eye(4))
+    return parts
+
+
+def fewer(place: np.ndarray, facing: np.ndarray, faces: np.ndarray, most: int):
+    """The same surface with at most so many triangles. Corners keep the direction the model faces there."""
+    facing = facing / np.linalg.norm(facing, axis=1, keepdims=True)
+    _, first, same = np.unique(np.round(place, 5), axis=0, return_index=True, return_inverse=True)
+    solid = same.ravel()[faces]
+    solid = solid[(solid[:, 0] != solid[:, 1]) & (solid[:, 1] != solid[:, 2]) & (solid[:, 0] != solid[:, 2])]
+    corners = place[first]
+    if len(solid) > most:
+        corners, solid = fast_simplification.simplify(
+            corners.astype(np.float32), solid.astype(np.int32), 1 - most / len(solid)
+        )
+    flat = np.cross(corners[solid[:, 1]] - corners[solid[:, 0]], corners[solid[:, 2]] - corners[solid[:, 0]])
+    flat /= np.linalg.norm(flat, axis=1, keepdims=True) + 1e-12
+    # The mean of the directions the model has close to a corner, without those of another side of an edge.
+    away, near = cKDTree(place).query(corners, k=min(16, len(place)))
+    options = facing[near[solid]]  # triangles x 3 x 16 x 3
+    same = np.einsum("tcoi,ti->tco", options, flat)
+    share = np.where(same > np.minimum(0.75, same.max(-1, keepdims=True) - 1e-6), 1 / (away[solid] + 0.003), 0)
+    return corners[solid].reshape(-1, 3), (options * share[..., None]).sum(2).reshape(-1, 3)
+
+
+def main(source: str, out: str) -> None:
+    by_kind = defaultdict(list)
+    for name, material, place, facing, faces in read(Path(source)):
+        if material in KINDS and not name.startswith(HIDDEN) and not any(h in name for h in HIDDEN):
+            kind, most = KINDS[material]
+            by_kind[kind].append(fewer(place, facing, faces, most))
+    place = np.concatenate([p for parts in by_kind.values() for p, _ in parts])
+    facing = np.concatenate([n for parts in by_kind.values() for _, n in parts])
+    kinds = np.concatenate([np.full(len(p), k, np.uint8) for k, parts in by_kind.items() for p, _ in parts])
+    place, facing = place[:, [2, 0, 1]], facing[:, [2, 0, 1]]  # ahead, to the left, up
+    low, high = place.min(0), place.max(0)
+    print("size", (high - low).round(2), "triangles", len(place) // 3)
+    middle = np.array([(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]])
+    corners = np.zeros(len(place), [("place", "<i2", 3), ("facing", "<i2", 3), ("kind", "<u2")])
+    corners["place"] = ((place - middle) * 10000).round()  # tenths of a millimetre
+    corners["facing"] = (facing / np.linalg.norm(facing, axis=1, keepdims=True) * 32767).round()
+    corners["kind"] = kinds
+    different, order = np.unique(corners, return_inverse=True)
+    data = struct.pack("<2I", len(different), len(order)) + different.tobytes()
+    data += order.astype(np.uint16 if len(different) < 65536 else np.uint32).tobytes()
+    Path(out).write_bytes(gzip.compress(data, 9, mtime=0))
+    print(len(different), "corners,", Path(out).stat().st_size, "bytes")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
