@@ -5,3 +5,4 @@
 pub mod archive;
 pub mod camera;
 pub mod deflate;
+pub mod splat;

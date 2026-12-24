@@ -102,10 +102,8 @@ impl Camera {
         self.size
     }
 
-    /// Where a point is in the picture, or nothing when it lies outside the angles the lens covers.
-    pub fn project(&self, point: &Vec3) -> Option<Vec2> {
-        let side = libm::hypot(point[0], point[1]);
-        let angle = libm::atan2(side, point[2]);
+    /// How far from the centre, in calibrated pixels, a ray lands that leaves the axis at this angle.
+    fn radius(&self, angle: f64) -> Option<f64> {
         if angle > self.max_angle {
             return None;
         }
@@ -117,12 +115,47 @@ impl Camera {
                 break;
             }
         }
+        Some(radius)
+    }
+
+    /// Where a point is in the picture, or nothing when it lies outside the angles the lens covers.
+    pub fn project(&self, point: &Vec3) -> Option<Vec2> {
+        let side = libm::hypot(point[0], point[1]);
+        let radius = self.radius(libm::atan2(side, point[2]))?;
         let [x, y] = if side > 0.0 { [radius * point[0] / side, radius * point[1] / side] } else { [0.0; 2] };
         let (centre, [c, d, e]) = (self.lens.centre, self.lens.skew);
         Some([
             (centre[0] + c * x + d * y) * self.scale - self.cropped[0],
             (centre[1] + e * x + y) * self.scale - self.cropped[1],
         ])
+    }
+
+    /// The same, and how far it moves in x and in y for every metre that the point moves along each axis.
+    pub fn project_with_slopes(&self, point: &Vec3) -> Option<(Vec2, [Vec3; 2])> {
+        let place = self.project(point)?;
+        let [x, y, z] = *point;
+        let side = libm::hypot(x, y);
+        let squared = side * side + z * z;
+        let radius = self.radius(libm::atan2(side, z))?;
+        let outwards = 1.0 / slope(&self.lens.angle, radius);
+        // Along the line from the centre through the point's image, and across it.
+        let (along, across, ahead) = if side > 1e-9 {
+            (outwards * z / squared, radius / side, -outwards * side / squared)
+        } else {
+            (outwards / z, outwards / z, 0.0)
+        };
+        let (cos, sin) = if side > 1e-9 { (x / side, y / side) } else { (1.0, 0.0) };
+        let mixed = (along - across) * cos * sin;
+        let ideal = [
+            [along * cos * cos + across * sin * sin, mixed, ahead * cos],
+            [mixed, along * sin * sin + across * cos * cos, ahead * sin],
+        ];
+        let [c, d, e] = self.lens.skew;
+        let slopes = [
+            array::from_fn(|k| (c * ideal[0][k] + d * ideal[1][k]) * self.scale),
+            array::from_fn(|k| (e * ideal[0][k] + ideal[1][k]) * self.scale),
+        ];
+        Some((place, slopes))
     }
 
     /// The unit ray through a place in the picture.
