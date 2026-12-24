@@ -50,7 +50,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked --no-dev
       - run: uv pip install --torch-backend cpu torch==2.9.1 torchvision==0.24.1 transformers==4.57.6 scipy==1.16.3
-      - run: uv run --no-sync python trial/names.py "${{ matrix.street }}" ${{ matrix.part }}/2 names
+      - run: uv run --no-sync python trial/names.py "${{ matrix.street }}" ${{ matrix.part }}/2 names data 6ffa3eea77f099f26d0541a86c7920d24cc743e6
       - uses: actions/upload-artifact@v7
         with: { name: "names-${{ matrix.street }}-${{ matrix.part }}", path: names, retention-days: 14 }
 
