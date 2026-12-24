@@ -203,12 +203,13 @@ class Elsewhere(Drive):
 
 def test_fitting_brings_it_closer(built):
     world, frames = built
-    fitted, higher, lens = replace(world), world.camera(45), street.unbent(768, 432)
-    higher[:3, 3] += (-2, 0.5, 1)
-    view = street.View(45, higher, lens, Elsewhere(higher, lens).picture(45))
-    street.fit(fitted, {f: v for f, v in frames.items() if f != 45}, 18, views=[view])
+    fitted = replace(world)
+    street.fit(fitted, {f: v for f, v in frames.items() if f != 45}, 18)
     assert street.likeness(fitted, {45: frames[45]})[45] > street.likeness(world, {45: frames[45]})[45]
-    assert street.alike(fitted, view) > street.alike(world, view)
+    # Behind the start no frame shows the ground, so it keeps the colour it was laid with.
+    before, after = (w.cloud[w.laid & (w.cloud.place[:, 0] < -2)] for w in (world, fitted))
+    assert len(before) == len(after) > 1000
+    np.testing.assert_array_equal(before.colour, after.colour)
 
 
 def test_a_picture_without_bend_shows_what_a_camera_there_sees(tmp_path):
@@ -220,7 +221,7 @@ def test_a_picture_without_bend_shows_what_a_camera_there_sees(tmp_path):
     Image.fromarray((picture * 255).round().astype(np.uint8)).save(tmp_path / "040.jpg", quality=97)
     (tmp_path / "stood.json").write_text(json.dumps(street.stood(drive)[[frame]].tolist()))
     [view] = street.views(tmp_path)
-    there = Elsewhere(view.pose, view.lens).picture(frame) / 255
+    there = Elsewhere(view.pose, street.unbent(1024, 576)).picture(frame) / 255
     assert view.frame == frame and np.abs(there - view.picture / 255).mean() < 0.01
 
 
@@ -272,20 +273,6 @@ def test_a_film_keeps_its_pictures_and_how_far_away_things_are(tmp_path, monkeyp
     assert len(seen) == len(kept)
     for one, other in zip(seen, kept, strict=True):
         assert np.abs(one.astype(int) - other).mean() < 4
-
-
-def test_the_viewer_is_photographed_where_it_looks_at_somebody(built):
-    world, _ = built
-    found = street.lookouts(world, {"walker": [20, 70]})
-    assert all(frame % 2 == 0 for frame, _ in found) and len(found) == 11 * 6 + 6
-    lens, walkers = street.unbent(1024, 576), []
-    for frame, pose in found:
-        assert np.allclose(pose[:3, :3].T @ pose[:3, :3], np.eye(3)) and np.linalg.det(pose[:3, :3]) > 0.99
-        walker = next(o for o in world.objects(frame) if o.id == "walker").pose[:3, 3]
-        seen = pose[:3, :3].T @ (walker - pose[:3, 3])
-        if abs(np.linalg.norm(seen) - 8) < 1e-6:
-            walkers.append(lens.project(seen[None])[0])
-    np.testing.assert_allclose(walkers, [[512, 288]] * 6, atol=0.1)
 
 
 def test_with_what_is_left_over_a_packed_street_is_the_video(built):

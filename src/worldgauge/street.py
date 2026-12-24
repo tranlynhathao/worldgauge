@@ -375,71 +375,29 @@ def unbent(wide: int, high: int) -> _core.Camera:
 
 @dataclass
 class View:
-    """What the street should look like through some camera at one frame."""
+    """A frame of the video without the bend of the lens, one radian high."""
 
     frame: int
     pose: np.ndarray  # from the camera to the street
-    lens: _core.Camera
     picture: np.ndarray  # height x width x 3, from 0 to 255
-
-    @classmethod
-    def straight(cls, frame: int, pose: np.ndarray, picture: np.ndarray) -> View:
-        return cls(frame, pose, unbent(picture.shape[1], picture.shape[0]), picture)
-
-    def filmed(self, street: Street) -> bool:
-        """Whether it is taken from where the car films, and not from elsewhere."""
-        return bool(np.linalg.norm(self.pose[:3, 3] - street.camera(self.frame)[:3, 3]) < 0.05)
 
     def clear(self, street: Street) -> np.ndarray:
         """Where it shows the street, and not the car that films it."""
-        if self.lens is street.scene.camera:
-            return ~street.bonnet
         high, wide = self.picture.shape[:2]
-        if not self.filmed(street):
-            return np.ones((high, wide), bool)
         x, y = ((straight(street.scene, wide, high) + 1) * (WIDTH / 2, HEIGHT / 2)).astype(int).transpose(2, 0, 1)
         return ~street.bonnet[y.clip(0, HEIGHT - 1), x.clip(0, WIDTH - 1)]
 
 
 def views(folder: Path, every: int = 1) -> Iterator[View]:
-    """Pictures that cameras without bend took, one radian high. Their names tell the frames, and `stood.json`
-    where each one stood."""
+    """What `worldgauge frames` writes, enlarged by `rebuild/repair.py`. The names tell the frames, and
+    `stood.json` where the camera stood."""
     from PIL import Image
 
     stood = json.loads((folder / "stood.json").read_text())
     for path, at in islice(zip(sorted(folder.glob("[0-9]*.jpg")), stood, strict=True), 0, None, every):
         pose = np.eye(4)
         pose[:3, 3], pose[:3, :3] = at[:3], np.reshape(at[3:], (3, 3)).T * (1, -1, 1)  # its right, up and ahead
-        yield View.straight(int(path.stem[:3]), pose, np.asarray(Image.open(path).convert("RGB")))
-
-
-def lookouts(street: Street, chosen: Mapping[str, Sequence[int]]) -> list[tuple[int, np.ndarray]]:
-    """Where the viewer's camera goes when somebody turns it or chooses one of these road users, which should be in
-    plain view at these frames: frames, all of them even, and poses."""
-
-    def behind(aim: np.ndarray, yaw: float, away: float, pitch: float = 0.145) -> np.ndarray:
-        pose = np.eye(4)
-        ahead = np.array([np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), -np.sin(pitch)])
-        right = np.array([np.sin(yaw), -np.cos(yaw), 0])
-        pose[:3, :3], pose[:3, 3] = np.c_[right, np.cross(ahead, right), ahead], aim - away * ahead
-        return pose
-
-    def car(frame: int) -> tuple[np.ndarray, float, float]:
-        pose = street.camera(frame)
-        ahead = pose[:3, 2]
-        return pose[:3, 3], float(np.arctan2(ahead[1], ahead[0])), float(np.arcsin(-ahead[2]))
-
-    found = []
-    for frame in range(0, FRAMES, 12):
-        eye, yaw, pitch = car(frame)
-        aim = eye + np.array([3.5 * np.cos(yaw), 3.5 * np.sin(yaw), -0.45])
-        found += [(frame, behind(aim, yaw + turn, 11.5)) for turn in (-1.0, -0.5, 0.5, 1.0)]
-        found += [(frame, behind(eye, yaw + turn, 0, pitch - RAISED)) for turn in (-0.7, 0.7)]
-    for key, frames in chosen.items():
-        for frame in sorted({2 * round(f / 2) for f in np.linspace(min(frames), max(frames), 6)}):
-            if (own := next((o for o in street.objects(frame) if o.id == key), None)) is not None:
-                found.append((frame, behind(own.pose[:3, 3], car(frame)[1], 8)))
-    return sorted(found, key=lambda v: v[0])
+        yield View(int(path.stem), pose, np.asarray(Image.open(path).convert("RGB")))
 
 
 def classes(frames: Mapping[int, np.ndarray]) -> np.ndarray:
@@ -885,44 +843,44 @@ def fit(
     frames: Mapping[int, np.ndarray],
     steps: int,
     *,
-    views: Sequence[View] = (),
     seed: int = 0,
     tell=lambda *_: None,
 ) -> None:
-    """Moves, turns, stretches and paints the Gaussians until the street looks like these frames of the video, and
-    from elsewhere like the views."""
+    """Moves, turns, stretches and paints the Gaussians until the street looks like these frames of the video."""
     from scipy import ndimage
 
     rng = np.random.default_rng(seed)
     brief = [i for i, (_, key) in enumerate(street.things) if key >= 0]
-    ready = []
-    for view in (*(View(f, street.camera(f), street.scene.camera, v) for f, v in frames.items()), *views):
-        weight, frame, away = view.clear(street).astype(np.float32), view.frame, np.linalg.inv(view.pose)
+    lens, ready = street.scene.camera, []
+    for frame, picture in frames.items():
+        weight, pose = (~street.bonnet).astype(np.float32), street.camera(frame)
+        away = np.linalg.inv(pose)
         shown = {int(np.flatnonzero(frame == KEYS)[0])} if frame in KEYS else set()
         # Do not learn from what stands elsewhere in the picture: what is only there for a moment, between its key
         # frames, and vehicles that the video does not show where their labels are.
         after = int(np.searchsorted(KEYS, frame))
-        astray = (street.beside(frame) if view.filmed(street) else []) + ([] if shown else brief)
+        astray = street.beside(frame) + ([] if shown else brief)
         only = np.isin(street.cloud.thing, astray)
         if only.any():
             poses = away @ street.poses(frame, shown=shown or {after - 1, after})
-            cover = view.lens.draw(*street.cloud[only].arrays(), poses, BLUR)[..., 3]
+            cover = lens.draw(*street.cloud[only].arrays(), poses, BLUR)[..., 3]
             weight[ndimage.binary_dilation(cover > 0.02, iterations=8)] = 0
-        if view.filmed(street):  # nor from shadows, which are somewhere else in the next frame
-            far = street.draw(frame, view.pose, lens=view.lens, far=True)[1][1::2, 1::2]
-            weight[_shaded(street, frame, far, view.pose, view.lens).repeat(2, 0).repeat(2, 1)] = 0
-        behind = (street.backdrop(view.pose, view.lens).clip(0, 1) * 255).round().astype(np.uint8)
-        ready.append((view.lens, away @ street.poses(frame, shown=shown), view.picture, weight, behind))
+        # Nor from shadows, which are somewhere else in the next frame.
+        far = street.draw(frame, far=True)[1][1::2, 1::2]
+        weight[_shaded(street, frame, far, pose, lens).repeat(2, 0).repeat(2, 1)] = 0
+        behind = (street.backdrop(pose, lens).clip(0, 1) * 255).round().astype(np.uint8)
+        ready.append((away @ street.poses(frame, shown=shown), picture, weight, behind))
     order = np.arange(len(ready))
     # Road users have their shape from their labels and their colours straight from the picture.
     named, first = np.array([bool(name) for name, _ in street.things]), street.cloud
     left_of_first = np.arange(len(first))
     learner = _core.Fit(*street.cloud.arrays(), street.laid | named[street.cloud.thing])
 
-    def thin(least: float) -> None:
-        """Leaves out what hardly shows in any frame, but not the sides of road users that nobody saw."""
+    def thin(least: float) -> np.ndarray:
+        """Leaves out what hardly shows in any frame, but not the ground, nor the sides of road users that nobody
+        saw. Gives the largest part of a pixel that each of the others ever has."""
         most = np.zeros(len(street.cloud), np.float32)
-        for lens, poses, *_ in ready:
+        for poses, *_ in ready:
             np.maximum(most, learner.parts(lens, poses, BLUR), out=most)
         whole = np.array([bool(name) and key < 0 for name, key in street.things])[street.cloud.thing]
         left = street.laid | whole | (most > least)
@@ -930,13 +888,14 @@ def fit(
         nonlocal left_of_first
         left_of_first = left_of_first[left]
         street.cloud, street.laid = street.cloud[left], street.laid[left]
+        return most[left]
 
     for step in range(steps):
         if step in (0, steps // 3):
             thin(LEAST)
         if step % len(order) == 0:
             rng.shuffle(order)
-        lens, poses, picture, weight, behind = ready[order[step % len(order)]]
+        poses, picture, weight, behind = ready[order[step % len(order)]]
         slow = 0.1 ** (step / steps)
         error = learner.step(
             lens,
@@ -948,12 +907,13 @@ def fit(
             BLUR,
         )
         tell(step, error)
-    thin(LEAST)
+    most = thin(LEAST)
     street.cloud = Cloud(street.cloud.thing, *learner.now())
-    # What few pixels speak for could take any colour, so none may move far from what the video showed there.
+    # What few pixels speak for could take any colour, so none may move far from what the video showed there, and
+    # ground that is hidden in every frame not at all.
     before, now = first.colour[left_of_first], street.cloud.colour
-    free = ~named[street.cloud.thing, None]
-    street.cloud.colour[:] = np.where(free, now.clip(before - DRIFT, before + DRIFT), before)
+    drift = DRIFT * np.where(street.laid, (most / 0.3).clip(0, 1), 1)[:, None] * ~named[street.cloud.thing, None]
+    street.cloud.colour[:] = now.clip(before - drift, before + drift)
     left = street.laid | named[street.cloud.thing] | (street.cloud.opacity > 0.05)
     street.cloud, street.laid = street.cloud[left], street.laid[left]
 
@@ -962,12 +922,6 @@ def likeness(street: Street, frames: Mapping[int, np.ndarray]) -> dict[int, floa
     """How close the street comes to frames of the video, as the peak signal-to-noise ratio in dB."""
     error = lambda f: ((street.draw(f).clip(0, 1) - frames[f] / 255) ** 2)[~street.bonnet].mean()  # noqa: E731
     return {f: float(-10 * np.log10(error(f))) for f in frames}
-
-
-def alike(street: Street, view: View) -> float:
-    """The same from elsewhere."""
-    error = (street.draw(view.frame, view.pose, lens=view.lens).clip(0, 1) - view.picture / 255) ** 2
-    return float(-10 * np.log10(error[view.clear(street)].mean()))
 
 
 # ---------------------------------------------------------------- for the web

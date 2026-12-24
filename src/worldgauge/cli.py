@@ -513,7 +513,7 @@ def _frames(args: argparse.Namespace) -> None:
 
 
 def _rebuild(args: argparse.Namespace) -> None:
-    """The fit does not see every tenth frame. Those tell how well the street looks from elsewhere."""
+    """The fit does not see every tenth frame. Those tell how well it went."""
     from PIL import Image
 
     started = time.monotonic()
@@ -525,15 +525,13 @@ def _rebuild(args: argparse.Namespace) -> None:
     with np.load(args.network) as rebuilt:
         world = street.build(store.scene(video.clip, video.chunk), rebuilt, classes, frames)
     kept = {f: frames.pop(f) for f in unseen}
-    views = [v for path in args.film for v in street.views(path)]
-    aside, views = [v for v in views if v.frame in kept], [v for v in views if v.frame not in kept]
-    before, from_there = street.likeness(world, kept), [street.alike(world, v) for v in aside]
+    before = street.likeness(world, kept)
 
     def tell(step: int, error: float) -> None:
         if step % 50 == 49:
             print(f"step {step + 1}: {error:.4f}, {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
 
-    street.fit(world, frames, args.steps, views=views, tell=tell)
+    street.fit(world, frames, args.steps, tell=tell)
     after = street.likeness(world, kept)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.with_suffix(".street").write_bytes(street.pack(world))
@@ -544,9 +542,6 @@ def _rebuild(args: argparse.Namespace) -> None:
     Image.fromarray(away).save(args.out.with_suffix(".far.webp"), lossless=True)
     row = {"clip": video.clip, "chunk": video.chunk, "weather": video.weather, "gaussians": len(world.cloud)}
     row |= {"unseen": {f: [round(before[f], 2), round(after[f], 2)] for f in sorted(kept)}}
-    row["elsewhere"] = [
-        [v.frame, round(b, 2), round(street.alike(world, v), 2)] for v, b in zip(aside, from_there, strict=True)
-    ]
     args.out.with_suffix(".json").write_text(json.dumps(row) + "\n")
     if args.look:
         side, above = np.eye(4), np.eye(4)
@@ -558,35 +553,12 @@ def _rebuild(args: argparse.Namespace) -> None:
         Image.fromarray((sheet.clip(0, 1) * 255).astype(np.uint8)).save(args.look, quality=92)
 
 
-def _views(args: argparse.Namespace) -> None:
-    """Photographs a street from where only the viewer's camera goes, for `rebuild/repair.py`."""
-    from PIL import Image
-
-    store = cosmos.Store(args.data)
-    [video] = _videos(args, store)
-    world = street.read(args.street, store.scene(video.clip, video.chunk))
-    chosen: dict[str, set[int]] = {}
-    for row in _rows(args.found):
-        if "object" in row and (row["clip"], row["chunk"]) == (video.clip, video.chunk):
-            chosen.setdefault(row["object"], set()).update(frame for frame, _ in row["looks"])
-    args.out.mkdir(parents=True, exist_ok=True)
-    lens, stood = street.unbent(1024, 576), []
-    for i, (frame, pose) in enumerate(street.lookouts(world, chosen)):
-        picture = (world.draw(frame, pose, lens=lens).clip(0, 1) * 255).round().astype(np.uint8)
-        Image.fromarray(picture).save(args.out / f"{frame:03}-{i:03}.png")
-        stood.append([*pose[:3, 3], *pose[:3, 0], *-pose[:3, 1], *pose[:3, 2]])
-    (args.out / "stood.json").write_text(json.dumps(stood))
-    print(len(stood), "views")
-
-
 def _road(args: argparse.Namespace) -> None:
     """One sharp picture of the road from above. A place is seen in many frames, so not all of them are needed."""
     store = cosmos.Store(args.data)
     [video] = _videos(args, store)
     world = street.read(args.street, store.scene(video.clip, video.chunk))
-    seen = [(view, 1.0) for path in args.seen for view in street.views(path, 3)]
-    guessed = [(view, 0.03) for path in args.guessed for view in street.views(path, 5)]
-    laid = road.lay(world, seen + guessed)
+    laid = road.lay(world, street.views(args.frames, 3))
     args.out.write_bytes(laid.pack())
     print(f"{(laid.known > 0).mean():.0%} of {' x '.join(map(str, laid.known.shape))} known")
 
@@ -794,9 +766,8 @@ def main() -> None:
     every = commands.add_parser(
         "frames", help="write every frame of one video, and how to see it without the lens"
     )
-    aside = commands.add_parser("views", help="photograph a street from where only the viewer's camera goes")
-    above = commands.add_parser("road", help="lay the films of a street on its road, as one picture from above")
-    for command in (given, again, every, aside, above):
+    above = commands.add_parser("road", help="lay the frames on the road, as one sharp picture from above")
+    for command in (given, again, every, above):
         command.add_argument("--sample", type=Path, required=True)
         command.add_argument("--clip", required=True, help="the start of its name is enough")
         command.add_argument("--chunk", type=int, choices=(0, 1), required=True)
@@ -805,20 +776,15 @@ def main() -> None:
         command.add_argument("--out", type=Path, required=True)
     given.set_defaults(run=_prepare)
     every.set_defaults(run=_frames)
-    aside.add_argument("--street", type=Path, required=True, help="the output of `rebuild`")
-    aside.add_argument("--found", type=Path, required=True, help="the output of `judge`, for the road users in it")
-    aside.set_defaults(run=_views)
     again.add_argument("--network", type=Path, required=True, help="the output of `rebuild/network.py`")
-    again.add_argument(
-        "--film", type=Path, nargs="*", default=[], help="repaired pictures from elsewhere to learn from"
-    )
     again.add_argument("--steps", type=int, default=800, help="how long to fit the street to the video")
     again.add_argument("--look", type=Path, help="save a picture of the street next to the video")
     again.set_defaults(run=_rebuild)
 
     above.add_argument("--street", type=Path, required=True, help="the output of `rebuild`")
-    above.add_argument("--seen", type=Path, nargs="*", default=[], help="films of what the car's camera saw")
-    above.add_argument("--guessed", type=Path, nargs="*", default=[], help="films of repaired pictures")
+    above.add_argument(
+        "--frames", type=Path, required=True, help="those of `frames`, enlarged by rebuild/repair.py"
+    )
     above.set_defaults(run=_road)
 
     survey = commands.add_parser("survey", help="list the objects to ask about in clips drawn at random")
