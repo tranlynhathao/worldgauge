@@ -39,6 +39,7 @@ class Rules:
     height: float = 24  # pixels from top to bottom
     margin: float = 4  # pixels to the edge of the picture
     agreement: float = 0.3  # shared area of the outlines over their joint area
+    glimpse: float = 0.1  # of an object must be in view before it can be what the detector saw
     frames: int = 4  # looks at an object before anything is said about it
     stranger_score: float = 0.6  # how sure the detector must be of something the scene does not have
     stranger_cover: float = 0.3  # and how little of it may lie in the outline of something it does have
@@ -182,17 +183,16 @@ def judge(scene: Scene, seen: Mapping[int, Sequence[Detection]], rules: Rules = 
         things = {o.id: o for o in scene.objects(frame)}
         sights = {key: s for key, s in scene.look(frame).items() if s.outline is not None}
         pairs = [
-            (_agreement(sight.outline, d.box), key, i)
+            (sight.visible >= rules.glimpse, _agreement(sight.outline, d.box), key, i)
             for key, sight in sights.items()
             for i, d in enumerate(detections)
             if d.kind in MATCHES.get(things[key].kind, ())
         ]
-        # The best agreement first; a detection stands for one object only.
+        # The best agreement first; a detection stands for one object only. What is hidden comes last: the detector
+        # cannot have seen it, and it would take the detection of the object before it.
         taken: dict[str, int] = {}
-        for agreement, key, i in sorted(pairs, reverse=True):
-            if agreement < rules.agreement:
-                break
-            if key not in taken and i not in taken.values():
+        for _, agreement, key, i in sorted(pairs, reverse=True):
+            if agreement >= rules.agreement and key not in taken and i not in taken.values():
                 taken[key] = i
         for key, sight in sights.items():
             thing = things[key]

@@ -96,3 +96,13 @@ def test_what_another_object_hides_is_not_asked_about():
     verdict = judge(road, drawn(road, without="behind"))
     assert [f.object for f in verdict.findings] == ["near"]
     assert Rules().share > 0
+
+
+def test_a_hidden_car_does_not_take_what_was_seen_of_the_one_before_it():
+    behind = {"near": ("Automobile", 15.0, 0.0), "hidden": ("Automobile", 19.0, 0.0)}
+    road = Road(behind)
+    # The video draws a single car, closer to where the hidden one stands.
+    verdict = judge(road, drawn(road, moved={"near": ("Automobile", 18.0, 0.0)}))
+    [near] = verdict.findings
+    assert near.object == "near" and near.drawn == 1
+    assert near.shift().beyond == pytest.approx(3, abs=0.4)
