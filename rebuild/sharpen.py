@@ -81,26 +81,31 @@ def finer(network, frame, kind):
     return ((added - slow + 0.5) * 255).round().clamp(0, 255).byte()[0, 0].numpy()
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--weights", type=Path, required=True, help="RealESRGAN_x2plus.pth of its release v0.2.1")
-parser.add_argument("--inputs", type=Path, required=True)
-parser.add_argument("--out", type=Path, required=True)
-args = parser.parse_args()
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--weights", type=Path, required=True, help="RealESRGAN_x2plus.pth of its release v0.2.1")
+    parser.add_argument("--inputs", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
 
-network = Network()
-network.load_state_dict(torch.load(args.weights, map_location="cpu", weights_only=True)["params_ema"])
-quick = torch.backends.mps.is_available()
-kind = {"device": "mps" if quick else "cpu", "dtype": torch.float16 if quick else torch.float32}
-network = network.eval().to(**kind)
+    network = Network()
+    network.load_state_dict(torch.load(args.weights, map_location="cpu", weights_only=True)["params_ema"])
+    quick = torch.backends.mps.is_available()
+    kind = {"device": "mps" if quick else "cpu", "dtype": torch.float16 if quick else torch.float32}
+    network = network.eval().to(**kind)
 
-with np.load(args.inputs, allow_pickle=False) as given:
-    film = given["film"]
-start, pictures = time.time(), []
-for frame in film:
-    file = io.BytesIO()
-    Image.fromarray(finer(network, frame, kind)).save(file, "webp", quality=80, method=6)
-    pictures.append(file.getvalue())
-args.out.parent.mkdir(parents=True, exist_ok=True)
-sizes = np.array([len(picture) for picture in pictures], "<u4")
-args.out.write_bytes(sizes.tobytes() + b"".join(pictures))
-print(f"{len(film)} frames, {time.time() - start:.0f} s, {args.out.stat().st_size / 1e6:.1f} MB")
+    with np.load(args.inputs, allow_pickle=False) as given:
+        film = given["film"]
+    start, pictures = time.time(), []
+    for frame in film:
+        file = io.BytesIO()
+        Image.fromarray(finer(network, frame, kind)).save(file, "webp", quality=80, method=6)
+        pictures.append(file.getvalue())
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    sizes = np.array([len(picture) for picture in pictures], "<u4")
+    args.out.write_bytes(sizes.tobytes() + b"".join(pictures))
+    print(f"{len(film)} frames, {time.time() - start:.0f} s, {args.out.stat().st_size / 1e6:.1f} MB")
+
+
+if __name__ == "__main__":
+    main()

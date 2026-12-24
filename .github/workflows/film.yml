@@ -1,0 +1,69 @@
+# Repairs what the camera behind the car sees of each street, frame by frame, and keeps it with the release `streets`.
+# The views are photographs of the viewer without the car and the labels. They wait in the draft release `views`.
+name: Film
+
+on:
+  workflow_dispatch:
+    inputs:
+      streets: { description: 'Which ones, such as ["avenue-Sunny", "crowd-Night"]', required: true }
+
+permissions: { contents: read }
+
+env:
+  HARMONIZER: https://huggingface.co/nvidia/Harmonizer/resolve/20ca33d4612b1e98e0526b3a7ee604af5b289f58/harmonizer_nontemporal.pt
+  HARMONIZER_SHA256: ece8e2daa914e8c2a027a2da94e0eb2064491d5b3fd8514009fae9a442e06e90
+  FINER: https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
+  FINER_SHA256: 49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  repair:
+    name: ${{ matrix.street }}, part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions: { contents: write }   # a draft release is shown only to those who may write
+    strategy:
+      fail-fast: false
+      matrix:
+        street: ${{ fromJSON(inputs.streets) }}
+        part: [0, 1, 2, 3]
+    env: { STREET: "${{ matrix.street }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: |
+          gh release download views --pattern "$STREET.tar" && mkdir views && tar -xf "$STREET.tar" -C views
+          curl -sSfL --retry 5 -o harmonizer.pt "$HARMONIZER" && echo "$HARMONIZER_SHA256  harmonizer.pt" | sha256sum -c
+          curl -sSfL --retry 5 -o finer.pth "$FINER" && echo "$FINER_SHA256  finer.pth" | sha256sum -c
+      - run: uv run rebuild/repair.py --weights harmonizer.pt --finer finer.pth --views views --part ${{ matrix.part }}/4 --out repaired
+      - uses: actions/upload-artifact@v7
+        with: { name: "film-${{ matrix.street }}-${{ matrix.part }}", path: repaired, retention-days: 30 }
+
+  keep:
+    needs: repair
+    name: Keep ${{ matrix.street }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: write }
+    strategy:
+      fail-fast: false
+      matrix: { street: "${{ fromJSON(inputs.streets) }}" }
+    env: { STREET: "${{ matrix.street }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v7
+        with: { pattern: "film-${{ matrix.street }}-*", path: repaired, merge-multiple: true }
+      - run: |
+          gh release download views --pattern poses.json
+          uv run rebuild/film.py repaired/large poses.json "${STREET%-*}" "$STREET.film"
+          gh release upload streets "$STREET.film" --clobber
+
+  show:
+    needs: keep
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: write }
+    steps:
+      - run: gh workflow run pages.yml
