@@ -30,8 +30,24 @@ uv run worldgauge trust --judged findings.jsonl.gz --cases cases.jsonl --answers
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/check.dark.svg">
-  <img src="docs/check.light.svg" width="880" alt="Cosmos draws a labelled scene seven times. From the scene's boxes and camera, rays through the lens give the view that is to be expected. A detector finds the road users in the videos. The judge compares the two object by object, asks the real car's LiDAR what was hidden that day, and a viewer shows the street in 3D.">
+  <img src="docs/check.light.svg" width="880" alt="Cosmos draws a labelled scene seven times. From the scene's boxes and camera, rays through the lens give the view that is to be expected. Two AI models look for the road users in the videos. The judge compares the two object by object, asks the real car's LiDAR what was hidden that day, and a viewer shows the street in 3D. Two tests keep the judge honest: made-up people who are added to the labels must not be found, and people pasted into the video must be.">
 </picture>
+
+## How far to trust it
+
+A judge that errs now and then is of use only to those who know how often. Worldgauge tests itself with people who are not real, from both sides:
+
+| Test on the 21 videos in the viewer | The judge should | It did |
+|---|---|---|
+| 798 made-up people in the labels | not find them | called 12 of them drawn (**1.5 %**) |
+| 441 made-up vehicles in the labels | not find them | called none of them drawn |
+| 725 people pasted into the 79 places where somebody is missing | see them | saw **98 %**, and in every place at least three quarters |
+
+**Made-up people.** Each is one of the scene's own road users, up to 8 m further along their way or 3 m beside it, where the scene has nobody. The judge does not know which labels are made up, and nobody told Cosmos to draw these, so whoever it finds for one is a mistake. Proteomics counts its false matches this way ([Elias and Gygi, 2007](https://doi.org/10.1038/nmeth1019)).
+
+**Pasted people.** Wherever somebody is missing, people whom Cosmos drew elsewhere are cut out and pasted in, as large as they should be there and in the light and haze of that place, and both models look again. "Missing" stands only if they see at least three quarters of them. Choose a red mark in the viewer to see the empty place next to the same place with somebody in it.
+
+Both tests are about the judge and not about Cosmos. The people who are pasted are ones that both models had been sure of, so somebody whom Cosmos draws badly is harder to see than they are. And how far a figure may stand from its place was settled with the made-up people of these same videos.
 
 ## Use
 
@@ -57,6 +73,14 @@ uv run worldgauge confirm --found found --segments segments --out confirmed.json
 uv run worldgauge judge --found found --confirmed confirmed.jsonl.gz --out findings.jsonl
 ```
 
+These are the two tests of the judge, and its word after the second:
+
+```sh
+uv run worldgauge decoys --found found --confirmed confirmed.jsonl.gz --segments segments --out decoys.jsonl
+uv run --no-sync worldgauge paste --sample sample.csv.gz --found found --confirmed confirmed.jsonl.gz --cutouts measurements/cutouts.png --model model.onnx --out pasted.jsonl
+uv run worldgauge judge --found found --confirmed confirmed.jsonl.gz --pasted pasted.jsonl --out findings.jsonl
+```
+
 `witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
 
 The viewer shows a street of the generated video in 3D, and in red whoever is missing from it. It takes the finished streets from this repository's release and needs [jq](https://jqlang.org) to build:
@@ -73,7 +97,7 @@ python3 -m http.server -d build/site
 
 **What the camera should see.** Rays go through the car's wide-angle lens at every labelled box. This tells which objects are in the picture, how large they are, and which of them another object hides. Only those that can be seen well are asked about.
 
-**What was drawn.** Two models of different kinds look at every second frame of the video: a detector, [D-FINE](https://github.com/Peterande/D-FINE), which finds the road users, and [OneFormer](https://huggingface.co/shi-labs/oneformer_cityscapes_swin_large), which says what every pixel shows. What the detector found is followed from frame to frame, and all objects of the scene are then paired with all figures in the video at once. A figure stands for one road user only, the one whose way it goes, so nobody who walks through somebody's place counts as them, and the one in plain view comes before the one behind. What both models see in a fair share of the frames is there in the others too, as it is the same figure. Somebody is missing when both see nobody in their place in at least three quarters of the frames. Where the models disagree, where something is too faint to be sure of, or where a neighbour could be meant, the answer is that it cannot be told. The bottom edge of whoever was found is followed along its ray to the ground, which gives their distance from where they should stand in metres, with the doubt that three pixels make.
+**What was drawn.** Two models of different kinds look at every second frame of the video: a detector, [D-FINE](https://github.com/Peterande/D-FINE), which finds the road users, and [OneFormer](https://huggingface.co/shi-labs/oneformer_cityscapes_swin_large), which says what every pixel shows. What the detector found is followed from frame to frame, and all objects of the scene are then paired with all figures in the video at once. A figure stands for one road user only, the one whose way it goes, so nobody who walks through somebody's place counts as them, and the one in plain view comes before the one behind. What both models see in a fair share of the frames is there in the others too, as it is the same figure. Somebody is missing when both see nobody in their place in at least three quarters of the frames, and would have seen somebody there, as the [pasted people](#how-far-to-trust-it) show. Where the models disagree, where something is too faint to be sure of, or where a neighbour could be meant, the answer is that it cannot be told. The bottom edge of whoever was found is followed along its ray to the ground, which gives their distance from where they should stand in metres, with the doubt that three pixels make.
 
 **Whose fault it is.** The same scene exists in seven versions. An object that is clear in six of them and gone in one was lost by the generator, not by the labels. And the labels say nothing of trees and walls, but the LiDAR of the real drive does: its beams tell whether anything stood before the object that day.
 
@@ -96,7 +120,7 @@ Its rule for scoring an object is published, so the same 200 judged looks can te
 
 In the right place, the published rule did a little better on people and Worldgauge on vehicles. When an object just beside its place counts too, the published rule was ahead on both: it agreed with the person in 85 % against 79 % of the looks at people, and in 91 % against 86 % at vehicles. In none of these are 200 looks enough to tell the difference from chance. `overlap` makes the scores and `compare` the table.
 
-What Worldgauge adds is how far such an answer can be trusted. It gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, and corrects the result by what a person saw.
+What Worldgauge adds is how far such an answer can be trusted. It counts its own mistakes with people who are made up and people who are pasted in, gives the error in metres with its doubt, compares the seven versions of a scene, asks the LiDAR whether the object stood in plain view, and corrects the result by what a person saw.
 
 ## Layout
 
