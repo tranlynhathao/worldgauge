@@ -37,7 +37,7 @@ async function start() {
   }
   const put = (m, p) => [0, 1, 2].map(i => m[4*i]*p[0] + m[4*i + 1]*p[1] + m[4*i + 2]*p[2] + m[4*i + 3]);
 
-  const scene = new Scene($('world')), raw = new URLSearchParams(location.search).has('raw'), lens = new Lens(stage.lens, stage.size);
+  const scene = new Scene($('world')), alone = wanted.has('photograph'), raw = alone || wanted.has('raw'), lens = new Lens(stage.lens, stage.size);
   // Two films of every weather: what the driver sees, which is the video, and repaired views from behind the car.
   const films = Object.fromEntries([['inside', { turn: [2, 3], away: [.3, 1.6] }], ['behind', { turn: [.15, .45], away: [2, 7] }]].map(([end, most]) => [end, new Shots(scene.gl, () => { dirty = true; }, most)]));
   scene.wheels('car.gz').then(() => { dirty = true; }, () => {});   // without it the street is still there
@@ -280,7 +280,7 @@ async function start() {
     try {
       if (!scene.streets.has(weather)) {
         const exact = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, image = (end, options) => get(folder + weather + end, 'blob').then(blob => createImageBitmap(blob, options));
-        wait(0); const [pack, sky, detail, far, road] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null), raw ? null : get(folder + weather + '.road', 'arrayBuffer').catch(() => null)]);
+        wait(0); const [pack, sky, detail, far, road] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null), raw && !alone ? null : get(folder + weather + '.road', 'arrayBuffer').catch(() => null)]);
         if (mine !== turn) return; scene.add(weather, pack, sky, detail, far); if (road) await scene.pave(weather, road);
       }
     } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }
@@ -347,9 +347,24 @@ async function start() {
   let late = false, fresh = false;   // whether to ask for the order of the Gaussians again, and whether one has just come
   scene.onorder = again => { if (late || again) dirty = true; late = false; fresh = true; };
 
+  // ------------------------------------------------------------ photographs
+
+  /** For rebuild/photograph.mjs: the street alone, without the car and all else that the viewer adds, as a camera at `stood` (its place, right, up and ahead) sees it, or the one of a mode turned by `yaw`. */
+  async function photograph({ at, mode = 'follow', yaw = 0, stood, joined = 16 }) {
+    const name = state.weather, street = scene.streets.get(name), { height } = scene.canvas; Object.assign(state, { at, mode, yaw }); view.aim = null; camera = move(1e3);
+    if (stood) Object.assign(camera, { eye: stood.slice(0, 3), side: stood.slice(3, 6), up: stood.slice(6, 9), ahead: stood.slice(9), near: 0, focal: height/2/Math.tan(.5) });
+    if (!street.sharp) await sharpen(name).catch(() => {}); street.sharp?.fill(1);
+    for (let row = 1; row <= stage.objects.length; row++) places.set(pose(row) ?? new Float32Array(12), row*12);
+    arrange(name); scene.moved(places); scene.seen = null; await new Promise(done => { scene.onorder = done; scene.order([name], camera); });
+    for (let i = 0; i < joined; i++) scene.draw(camera, name, null, 'picture', { still: i > 0 });
+    return { stood: [...camera.eye, ...camera.side, ...camera.up, ...camera.ahead], picture: scene.canvas.toDataURL('image/png'), far: scene.far(4) };
+  }
+
   // ------------------------------------------------------------ frame by frame
 
-  table(); fit(); const first = wanted.get('weather'); await change(stage.weathers.includes(first) ? first : street.first ?? stage.weathers[0]); if (!calm) {   // what the car filmed, and then the camera draws back, unless somebody has taken over
+  table(); fit(); const first = wanted.get('weather'); await change(stage.weathers.includes(first) ? first : street.first ?? stage.weathers[0]);
+  if (alone) { globalThis.photograph = photograph; return; }
+  if (!calm) {   // what the car filmed, and then the camera draws back, unless somebody has taken over
     play(true); const wait = setTimeout(() => { Object.assign(state, { mode: 'follow', pull: 1.2 }); refresh(); }, 1800);
     for (const event of ['pointerdown', 'keydown', 'wheel', 'click', 'input']) addEventListener(event, () => clearTimeout(wait), { once: true, capture: true });
   }

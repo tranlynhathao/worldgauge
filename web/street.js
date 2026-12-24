@@ -546,6 +546,17 @@ export class Scene {
     return this.drawn = { width, height, wide, tall, picture, where, chosen, found, last, past, textures: [picture, where, chosen, found, last, ...past], frames };
   }
 
+  /** How far away what was drawn last is, for squares of `grid` pixels, row by row from the top: 1 to 254 for 1 m to 400 m in even steps of its logarithm, 255 for the sky, and 0 where both sides of an edge are in one square. As base64. */
+  far(grid) {
+    const gl = this.gl, { wide, tall, frames } = this.drawn, all = new Float32Array(wide*tall*4), columns = Math.floor(wide/grid), rows = Math.floor(tall/grid); let out = '';
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frames[0]); gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, wide, tall, gl.RGBA, gl.FLOAT, all); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    for (let row = rows; row--;) for (let column = 0; column < columns; column++) {
+      let low = 9, high = 0, sum = 0; for (let y = row*grid; y < (row + 1)*grid; y++) for (let x = column*grid; x < (column + 1)*grid; x++) { const i = (y*wide + x)*4, near = all[i + 3] > .5 ? all[i]/all[i + 3] : 0; low = Math.min(low, near); high = Math.max(high, near); sum += near; }
+      out += String.fromCharCode(high < 1/400 ? 255 : high > 1.15*low + .001 ? 0 : Math.max(1, Math.min(254, Math.round(1 - Math.log(sum/grid/grid)/Math.log(400)*254))));
+    }
+    return btoa(out);
+  }
+
   /** Draws one street, or while a wave runs from `middle` the old one outside of `radius` and the new one inside. `air` says what is in it: the time, a glow, beams, snow or rain, and whether nothing has moved since the last picture. */
   draw(camera, now, wave = null, look = 'picture', { time = 0, glow = 0, beam = 0, snow = false, rain = false, still = false } = {}) {
     const gl = this.gl, { width, height } = this.canvas, board = this.film && this.streets.get(now)?.detail ? this.board() : null;
