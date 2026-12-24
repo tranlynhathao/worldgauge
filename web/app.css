@@ -71,3 +71,4 @@ footer p { margin: 0 0 8px; } a { color: inherit; }
   #controls { inset: auto 10px 10px; gap: 6px; } .bar { gap: 6px; } .choice button { padding: 4px 9px; min-height: 42px; font-size: 15px; } .pair { gap: 6px; }
   #said { margin-inline: 18px; font-size: 18px; } .key, footer { margin-inline: 18px; } #table { padding: 0 6px; }
 }
+@media (max-width: 430px) { .pair .choice button { padding: 4px 6px; font-size: 13.5px; } }
