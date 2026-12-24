@@ -294,7 +294,7 @@ async function start() {
     try {
       if (!scene.streets.has(weather)) {
         const exact = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, image = (end, options) => get(folder + weather + end, 'blob').then(blob => createImageBitmap(blob, options));
-        wait(0); const [pack, sky, detail, far, road] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null), raw && !alone ? null : get(folder + weather + '.road', 'arrayBuffer').catch(() => null)]);
+        wait(0); const [pack, sky, detail, far, road] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null), raw && !alone || !street.has.includes(weather + '.road') ? null : get(folder + weather + '.road', 'arrayBuffer')]);
         if (mine !== turn) return; scene.add(weather, pack, sky, detail, far); if (road) await scene.pave(weather, road);
       }
     } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }
@@ -306,7 +306,7 @@ async function start() {
 
   /** Fetches the films of a weather. `began` is kept once the first second is there, and `behind` once the camera can draw back. */
   function films(weather) {
-    const film = (from, less, came) => shots.load(`${folder}${weather}.${from}.film`, less, came).catch(error => { console.warn(error); return false; }); shots.empty();
+    const film = async (from, less, came) => { const file = `${weather}.${from}.film`; return street.has.includes(file) && shots.load(folder + file, less, came).catch(error => { console.warn(error); return false; }); }; shots.empty();
     const began = new Promise(done => { film('inside', 0, (n, of) => { if (n === Math.min(of, 25)) done(); }).then(done); }), behind = began.then(() => film('behind', .1)); behind.then(() => weather === state.weather && film('around', .2));
     return { began, behind };
   }

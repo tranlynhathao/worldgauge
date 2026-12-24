@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Builds the demo in build/site: the page and, for every street in streets.json, its videos, labels and verdicts. The
-# streets in 3D take about twenty minutes each to make, so they are copied from STREETS, where streets.yml leaves them.
+# Builds the demo in build/site: the page and, for every street in streets.json, its videos, labels and verdicts, which
+# are kept in STAGES for the next time. The streets in 3D and their films take machines some hours to make, so they are
+# copied from STREETS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-site=build/site
+site=build/site stages=${STAGES:-build/stages}
 mkdir -p "$site/stages"
 cp -R web/*.html web/*.css web/*.js web/car.gz web/icon.svg web/fonts "$site/"
-jq '[.[] | {name, title, first}]' web/streets.json > "$site/stages/list.json"
 jq -r '.[] | [.name, .set, .clip, .chunk] | @tsv' web/streets.json | while read -r name set clip chunk; do
-  [ -f "$site/stages/$name/stage.json" ] || ${WORLDGAUGE:-worldgauge} stage --sample "measurements/$set/sample.csv.gz" \
+  [ -f "$stages/$name/stage.json" ] || ${WORLDGAUGE:-worldgauge} stage --sample "measurements/$set/sample.csv.gz" \
     --found "measurements/$set/found.jsonl.gz" --confirmed "measurements/$set/confirmed.jsonl.gz" \
-    --clip "$clip" --chunk "$chunk" --data "${DATA:-data}" --out "$site/stages/$name" < /dev/null
+    --clip "$clip" --chunk "$chunk" --data "${DATA:-data}" --out "$stages/$name" < /dev/null
+  mkdir -p "$site/stages/$name" && cp "$stages/$name"/* "$site/stages/$name/"
   for file in "${STREETS:-streets}/$name"-*; do cp "$file" "$site/stages/$name/${file##*/"$name"-}"; done
 done
+# Not every weather has all its films, so the page is told which ones there are.
+find "$site/stages" -name '*.film' -o -name '*.road' | jq -nR --slurpfile streets web/streets.json '
+  [inputs | split("/")[-2:]] as $files | [$streets[0][] | .name as $name
+  | {name, title, first, has: ([$files[] | select(.[0] == $name)[1]] | sort)}]' > "$site/stages/list.json"
 du -sh "$site"

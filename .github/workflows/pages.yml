@@ -27,10 +27,10 @@ jobs:
       # The labels, points and videos of the streets, which take some minutes to fetch and prepare.
       - uses: actions/cache@v5
         with:
-          path: build/site/stages
+          path: build/stages
           key: stages-${{ hashFiles('web/streets.json', 'src/worldgauge/stage.py', 'src/worldgauge/lidar.py', 'src/worldgauge/judge.py', 'src/worldgauge/cli.py', 'measurements/*/*.jsonl.gz') }}
       - run: uv sync --locked --no-dev
-      - run: gh release download streets --dir streets --pattern "*.street" --pattern "*.webp" --pattern "*.fine" --pattern "*.inside" --pattern "*.behind" --pattern "*.road"
+      - run: gh release download streets --dir streets --pattern "*.street" --pattern "*.webp" --pattern "*.fine" --pattern "*.road" --pattern "*.film"
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: web/site.sh
         env: { WORLDGAUGE: uv run --no-sync worldgauge }
