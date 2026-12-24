@@ -1,5 +1,5 @@
 [
-  { "name": "crossroads", "title": "Crossroads, six people", "set": "development", "clip": "66a19569", "chunk": 0 },
-  { "name": "crowd", "title": "Twelve people in one street", "set": "people", "clip": "a823962c-4c31-489d-81d4-0671f8b30815_1329", "chunk": 1 },
-  { "name": "mostly-right", "title": "A street that is mostly right", "set": "people", "clip": "a823962c-4c31-489d-81d4-0671f8b30815_1314", "chunk": 0 }
+  { "name": "avenue", "title": "Avenue, a long drive", "set": "people", "clip": "0ffc7fe8-cbbe-4749-8227-f3d10425a0de_1565", "chunk": 0, "first": "Sunny" },
+  { "name": "crowd", "title": "Twelve people in one street", "set": "people", "clip": "a823962c-4c31-489d-81d4-0671f8b30815_1329", "chunk": 1, "first": "Sunny" },
+  { "name": "crossroads", "title": "Crossroads, six people", "set": "development", "clip": "66a19569", "chunk": 0, "first": "Morning" }
 ]

@@ -1,185 +1,305 @@
-import { View, Lens, edges } from './view.js';
+import { Scene, load } from './street.js';
+import { Lens, corners, edges, figure } from './shapes.js';
 
 const $ = id => document.getElementById(id);
 const NAMES = { Foggy: 'Fog', Golden_hour: 'Golden', Morning: 'Morning', Night: 'Night', Rainy: 'Rain', Snowy: 'Snow', Sunny: 'Sun' };
 const KINDS = { Person: 'Person', Rider: 'Rider', Automobile: 'Car', Heavy_truck: 'Truck', Bus: 'Bus', Trailer: 'Trailer', Other_vehicle: 'Vehicle', Train_or_tram_car: 'Tram', Trolley_bus: 'Trolley bus' };
-const MISSING = [.925, .184, .145], NORMAL = [1, 1, 1];
-const level = drawn => drawn >= .75 ? 'found' : drawn <= .25 ? 'gone' : 'partly';
-const LEVELS = { found: 'found', partly: 'found now and then', gone: 'not found' };
-const get = async (url, kind) => { const reply = await fetch(url); if (!reply.ok) throw new Error(`${url}: ${reply.status}`); return reply[kind](); };
+const PAINTS = { Person: [1, .72, .2], Rider: [1, .5, .15], Automobile: [.25, .62, 1], Bus: [.2, .85, .75], Heavy_truck: [.55, .5, 1] };
+const LEVELS = { found: 'found', partly: 'found now and then', gone: 'not found' }, KEYS = Array.from({ length: 18 }, (_, i) => Math.round(i*120/17));
+const level = look => !look ? 'found' : look.drawn >= .75 ? 'found' : look.drawn <= .25 ? 'gone' : 'partly';
+const clamp = (v, low, high) => Math.min(high, Math.max(low, v)), smooth = t => { t = clamp(t, 0, 1); return t*t*(3 - 2*t); };
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, small = matchMedia('(max-width: 860px)').matches;
+// How each camera hangs: metres behind what it looks at, how far that is ahead of the car, and the angle down. The one that
+// follows stays low, close to where the video was filmed from.
+const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, drive: { away: 0, ahead: 0, pitch: 0, low: 0 }, above: { away: 34, ahead: 11, pitch: 1.2, low: -1 } };
+
+async function get(url, kind) { const reply = await fetch(url); if (!reply.ok) throw new Error(`${url}: ${reply.status}`); return reply[kind](); }
 
 async function start() {
-  const streets = await get('stages/list.json', 'json'), wanted = new URLSearchParams(location.search).get('street');
-  const street = streets.find(s => s.name === wanted) ?? streets[0], folder = `stages/${street.name}/`;
+  const streets = await get('stages/list.json', 'json'), wanted = new URLSearchParams(location.search);
+  const street = streets.find(s => s.name === wanted.get('street')) ?? streets[0], folder = `stages/${street.name}/`;
   for (const { name, title } of streets) $('street').append(new Option(title, name, false, name === street.name));
   $('street').onchange = e => { location.search = '?street=' + e.target.value; };
-  const [stage, points, packed] = await Promise.all([get(folder + 'stage.json', 'json'), get(folder + 'points.bin', 'arrayBuffer'), get(folder + 'poses.bin', 'arrayBuffer')]);
-  const poses = new Float32Array(packed), pose = (thing, frame) => poses.subarray((thing*stage.frames + frame)*12, (thing*stage.frames + frame + 1)*12);
-  const view = new View($('cloud'), stage, points, poses), lens = new Lens(stage.lens, stage.size);
-  const asked = stage.objects.map((o, i) => ({ ...o, row: i + 1, edges: edges(o.size) })).filter(o => o.asked).sort((a, b) => a.near - b.near);
-  const state = { weather: null, frame: 0, chosen: null, playing: false, yaw: 0, pitch: .42, away: 21, aim: null, sky: [.55, .58, .6], road: [.3, .3, .3] };
-  let dirty = true, painted = '';
+  const [stage, packed] = await Promise.all([get(folder + 'stage.json', 'json'), get(folder + 'poses.bin', 'arrayBuffer')]);
+  const poses = new Float32Array(packed), origin = [poses[3], poses[7], poses[11]], last = stage.frames - 1;
+  for (let i = 0; i < poses.length; i += 12) for (let k = 0; k < 3; k++) poses[i + 4*k + 3] -= origin[k];
 
-  // The seven videos, each a file of its own that is fetched whole, so that every moment is at hand.
-  const videos = {};
+  /** Where a thing is between two frames, as a 3 x 4 matrix, or null while it has no label. Row 0 is the camera. */
+  function pose(row, at = state.at) {
+    const i = Math.min(last, Math.floor(at)), t = at - i, a = (row*stage.frames + i)*12, b = i < last ? a + 12 : a;
+    if (Number.isNaN(poses[a])) return null; if (!t || Number.isNaN(poses[b])) return poses.slice(a, a + 12);
+    return Float32Array.from({ length: 12 }, (_, k) => poses[a + k] + (poses[b + k] - poses[a + k])*t);
+  }
+  const put = (m, p) => [0, 1, 2].map(i => m[4*i]*p[0] + m[4*i + 1]*p[1] + m[4*i + 2]*p[2] + m[4*i + 3]);
+
+  const scene = new Scene($('world')), lens = new Lens(stage.lens, stage.size);
+  scene.wheels('car.gz').then(() => { dirty = true; }, () => {});   // without it the street is still there
+  const way = Array.from({ length: 14 }, (_, i) => { const m = pose(0, i*last/13); return [m[3], m[7]]; }), beyond = (a, b, far) => { const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return b.map((v, k) => v + (v - a[k])/long*far); };
+  scene.way.set([beyond(way[1], way[0], 9), ...way, beyond(way[12], way[13], 45)].flat());
+  const rows = new Map(stage.objects.map((o, i) => [o.id, i + 1]));
+  const asked = stage.objects.map((o, i) => ({ ...o, row: i + 1, edges: edges(o.size), corners: corners(o.size) })).filter(o => o.asked).sort((a, b) => a.near - b.near);
+  const state = { weather: null, at: 0, playing: false, mode: calm ? 'follow' : 'drive', pull: 5, look: 'picture', chosen: null, yaw: 0, tilt: 0, zoom: 1, side: 0, lean: 0, keys: new Set() };
+  scene.filmed(stage.lens, stage.size, Float32Array.from({ length: (stage.objects.length + 1)*KEYS.length*12 }, (_, n) => {   // from a thing to the camera at a key frame
+    const row = n/KEYS.length/12 | 0, key = KEYS[(n/12 | 0) % KEYS.length], i = (n/4 | 0) % 3, k = n % 4, eye = pose(0, key), m = row ? pose(row, key) : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    return m ? [0, 1, 2].reduce((sum, j) => sum + eye[4*j + i]*(m[4*j + k] - (k === 3 ? eye[4*j + 3] : 0)), 0) : 0;
+  }));
+  const places = new Float32Array((stage.objects.length + 1)*12); places.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+  const gone = o => level(o.asked[state.weather]) === 'gone';
+  let wave = null, sharp = small ? 1.25 : Math.min(devicePixelRatio, 1.5), dirty = true, camera = null;
+
+  // The points that the real car's LiDAR measured on every road user, in the frame of its box.
+  const dots = new Map();
+  get(folder + 'points.bin', 'arrayBuffer').then(bytes => {
+    const view = new DataView(bytes), lists = new Map();
+    for (let i = 0; i < stage.points.count; i++) {
+      const row = view.getUint8(i*8 + 6), list = lists.get(row) ?? lists.set(row, []).get(row);
+      for (let k = 0; k < 3; k++) list.push(stage.points.low[k] + view.getUint16(i*8 + 2*k, true)*stage.points.step);
+    }
+    for (const [row, list] of lists) dots.set(row, list); dirty = true;
+  }).catch(error => console.warn(error));
+
+  // ------------------------------------------------------------ the video
+
+  const paper = $('video').getContext('2d'), videos = {}; let screen = null;
   const video = weather => videos[weather] ??= (async () => {
     const element = document.createElement('video');
-    Object.assign(element, { muted: true, playsInline: true, loop: true, preload: 'auto', src: URL.createObjectURL(await get(folder + weather + '.mp4', 'blob')) });
+    Object.assign(element, { muted: true, playsInline: true, preload: 'auto', src: URL.createObjectURL(await get(folder + weather + '.mp4', 'blob')) });
     await new Promise((done, fail) => { element.onloadeddata = done; element.onerror = () => fail(new Error(`The ${weather} video cannot be played`)); });
     return element;
   })();
-  let screen = null;
-  const seek = (element, frame) => new Promise(done => { element.onseeked = () => { element.onseeked = null; done(); }; element.currentTime = (frame + .5)/stage.rate; });
-
-  function redraw() { dirty = true; }
-  function take() {
-    if (!screen || screen.readyState < 2 || screen.seeking) return;
-    const frame = Math.min(stage.frames - 1, Math.max(0, Math.floor(screen.currentTime*stage.rate + .01))), key = state.weather + frame;
-    if (key === painted) return;
-    painted = key; state.frame = frame; $('time').value = frame;
-    overlay(); view.paint(screen, frame); lines(); dirty = true;
-  }
-
-  const paper = $('video').getContext('2d', { willReadFrequently: false }), small = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-  small.canvas.width = 16; small.canvas.height = 4;
-  const inCamera = p => { const c = pose(0, state.frame), d = [p[0] - c[3], p[1] - c[7], p[2] - c[11]]; return [0, 1, 2].map(i => d[0]*c[i] + d[1]*c[4 + i] + d[2]*c[8 + i]); };
-  const inWorld = (thing, p) => { const m = pose(thing, state.frame); return [0, 1, 2].map(i => m[4*i]*p[0] + m[4*i + 1]*p[1] + m[4*i + 2]*p[2] + m[4*i + 3]); };
-  const there = thing => !Number.isNaN(pose(thing, state.frame)[0]);
-
-  function overlay() {
-    paper.drawImage(screen, 0, 0, 1280, 704);
-    small.drawImage(screen, 0, 0, 1280, 60, 0, 0, 16, 2); small.drawImage(screen, 300, 470, 680, 70, 0, 2, 16, 2);
-    const seen = small.getImageData(0, 0, 16, 4).data, sums = [[0, 0, 0], [0, 0, 0]];
-    for (let i = 0; i < seen.length; i++) if (i % 4 < 3) sums[+(i >= 128)][i % 4] += seen[i]/255/32;
-    [state.sky, state.road] = sums;
-    paper.lineJoin = 'round';
+  function film() {
+    if (!screen) return;
+    const now = (state.at + .5)/stage.rate, playing = state.playing && state.at < last - 1;
+    if (Math.abs(screen.currentTime - now) > (playing ? .15 : .02) && !screen.seeking) screen.currentTime = now;
+    if (playing === screen.paused) playing ? screen.play().catch(() => {}) : screen.pause();
+    screen.playbackRate = SPEED; if (screen.readyState < 2) return;
+    const frame = clamp(Math.floor(screen.currentTime*stage.rate), 0, last), eye = pose(0, frame);
+    paper.drawImage(screen, 0, 0, 1280, 704); paper.lineJoin = 'round';
     for (const o of asked) {
-      if (!there(o.row)) continue;
-      const gone = level(o.asked[state.weather]?.drawn ?? 1) === 'gone', chosen = state.chosen === o;
-      if (!gone && !chosen) continue;
+      const m = pose(o.row, frame), chosen = state.chosen === o; if (!m || !(gone(o) || chosen)) continue;
+      const seen = p => { const d = put(m, p).map((v, k) => v - eye[4*k + 3]); return [0, 1, 2].map(i => d[0]*eye[i] + d[1]*eye[4 + i] + d[2]*eye[8 + i]); };
       paper.beginPath();
       for (const [a, b] of o.edges) for (let i = 0, on = false; i <= 6; i++) {
-        const at = lens.project(inCamera(inWorld(o.row, a.map((v, k) => v + (b[k] - v)*i/6))));
-        if (at) on ? paper.lineTo(...at) : paper.moveTo(...at);
-        on = !!at;
+        const at = lens.project(seen(a.map((v, k) => v + (b[k] - v)*i/6))); if (at) on ? paper.lineTo(...at) : paper.moveTo(...at); on = !!at;
       }
-      paper.strokeStyle = gone ? '#ec2f25' : '#fff'; paper.lineWidth = chosen ? 4 : 2; paper.stroke();
+      paper.strokeStyle = gone(o) ? '#ff4136' : '#fff'; paper.lineWidth = chosen ? 6 : 4; paper.stroke();
     }
   }
 
-  function lines() {
-    const list = [], c = pose(0, state.frame), eye = [c[3], c[7], c[11]];
-    for (let i = 0; i + 1 < stage.frames; i += 2) {
-      const [a, b] = [pose(0, i), pose(0, Math.min(i + 2, stage.frames - 1))].map(m => [m[3], m[7], m[11] - 1.25]);
-      list.push([a, b, [1, 1, 1, i < state.frame ? .9 : .35], 0, 3]);
+  // ------------------------------------------------------------ the camera
+
+  const view = { ...CAMERAS[state.mode], yaw: 0, tilt: 0, aim: null };
+  /** The car, moved sideways if somebody steers it. */
+  function car() {
+    const c = pose(0), heading = Math.atan2(c[6], c[2]);
+    return { heading, pitch: Math.asin(clamp(-c[10], -1, 1)), at: [c[3] + Math.sin(heading)*state.side, c[7] - Math.cos(heading)*state.side, c[11]] };
+  }
+  function move(seconds) {
+    const goal = CAMERAS[state.mode], near = 1 - Math.exp(-seconds*state.pull), me = car(), chosen = state.chosen && pose(state.chosen.row);
+    const steer = (state.keys.has('right') ? 1 : 0) - (state.keys.has('left') ? 1 : 0);
+    state.lean += (steer*.16 - state.lean)*(1 - Math.exp(-seconds*4)); state.side = clamp(state.side + state.lean*seconds*18, -3.4, 3.4);
+    for (const key of ['away', 'ahead', 'pitch', 'low']) view[key] += (goal[key]*(key === 'away' ? state.zoom : 1) - view[key])*near;
+    if (chosen && state.mode !== 'drive') { view.away += (8*state.zoom - view.away)*near; view.ahead += (0 - view.ahead)*near; }
+    view.yaw += (state.yaw - view.yaw)*(1 - Math.exp(-seconds*14)); view.tilt += (state.tilt - view.tilt)*(1 - Math.exp(-seconds*14));
+    const ahead = [Math.cos(me.heading), Math.sin(me.heading)];
+    const aim = chosen && state.mode !== 'drive' ? [chosen[3], chosen[7], chosen[11]] : [me.at[0] + ahead[0]*view.ahead, me.at[1] + ahead[1]*view.ahead, me.at[2] + view.low - (state.mode === 'follow' && canvas.clientWidth < 700 ? 1.3 : 0)];
+    view.aim = view.aim && state.mode !== 'drive' ? view.aim.map((v, i) => v + (aim[i] - v)*(1 - Math.exp(-seconds*9))) : aim;
+    let yaw = me.heading - view.yaw - state.lean*(state.mode === 'drive' ? .9 : .4);
+    if (chosen && state.mode === 'drive') yaw = Math.atan2(chosen[7] - me.at[1], chosen[3] - me.at[0]) - view.yaw;
+    const pitch = clamp(view.pitch + view.tilt + (state.mode === 'drive' ? me.pitch : 0), -.5, 1.45), flat = Math.cos(pitch);
+    const dir = [flat*Math.cos(yaw), flat*Math.sin(yaw), -Math.sin(pitch)], side = [Math.sin(yaw), -Math.cos(yaw), 0];
+    const up = [side[1]*dir[2] - side[2]*dir[1], side[2]*dir[0] - side[0]*dir[2], side[0]*dir[1] - side[1]*dir[0]];
+    const { width, height } = scene.canvas;
+    return { side, up, ahead: dir, eye: view.aim.map((v, i) => v - dir[i]*view.away), near: view.away*.55, focal: Math.max(height/2/Math.tan(.5), width/2/Math.tan(.78)) };
+  }
+  const onScreen = p => {
+    const d = p.map((v, i) => v - camera.eye[i]), along = v => d[0]*v[0] + d[1]*v[1] + d[2]*v[2], z = along(camera.ahead); if (z < .3) return null;
+    const k = scene.canvas.clientWidth/scene.canvas.width; return [(along(camera.side)/z*camera.focal + scene.canvas.width/2)*k, (scene.canvas.height/2 - along(camera.up)/z*camera.focal)*k, z];
+  };
+
+  // ------------------------------------------------------------ what is drawn
+
+  function arrange(name) {
+    let i = KEYS.findIndex(k => k > state.at) - 1; if (i < 0) i = KEYS.length - 2;
+    const turned = smooth(((state.at - KEYS[i])/(KEYS[i + 1] - KEYS[i]) - .35)/.3);
+    scene.arrange(name, ({ object, key }) => {
+      const show = key < 0 ? 1 : key === i ? 1 - turned : key === i + 1 ? turned : 0; if (!show) return null;
+      if (!object) return { pose: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], show };
+      const row = rows.get(object), m = row && pose(row); if (!m) return null;
+      return { pose: m, show, row: key < 0 ? row : -1, tint: state.look === 'objects' ? [...(PAINTS[stage.objects[row - 1].kind] ?? [.7, .7, .7]), .8] : undefined };
+    });
+  }
+  const people = new Map(), body = o => people.get(o) ?? people.set(o, figure(o.size)).get(o);
+  const FLOOR = 1.5;   // how high the camera sits over the road
+  function drawCar(me, ax, ay) {
+    const at = ([x, y, z]) => [me.at[0] + ax*x + ay*y, me.at[1] + ay*x - ax*y, me.at[2] - FLOOR + z], list = [];
+    const corner = (p, colour, alpha) => list.push(...p, ...colour, alpha), middle = at([-.55, 0, .02]);
+    for (let i = 0; i < 24; i++) {   // its shadow, soft towards the edge
+      const rim = far => [0, 1].map(k => { const t = (i + k)*Math.PI/12, x = Math.cos(t), y = Math.sin(t), p = (Math.abs(x)**4 + Math.abs(y)**4)**-.25; return at([-.55 + x*p*2.45*far, y*p*1*far, .02]); });
+      const [a, b] = rim(.8), [c, d] = rim(1.35), dark = [0, 0, 0];
+      corner(middle, dark, .6); corner(a, dark, .6); corner(b, dark, .6); corner(a, dark, .6); corner(b, dark, .6); corner(c, dark, 0); corner(b, dark, .6); corner(c, dark, 0); corner(d, dark, 0);
     }
-    const far = [[-1, -.55], [1, -.55], [1, .55], [-1, .55]].map(([x, y]) => [0, 1, 2].map(i => eye[i] + 1.6*(c[4*i]*x + c[4*i + 1]*y + c[4*i + 2])));
-    far.forEach((p, i) => list.push([eye, p, [1, 1, 1, .9], 0, 2], [p, far[(i + 1) % 4], [1, 1, 1, .9], 0, 2]));
+    scene.parked = { at: at([-.58, 0, 0]), heading: [ax, ay] };
+    scene.faces(list);
+  }
+  function marks() {
+    const list = [], ghosts = [], me = car(), [ax, ay] = [Math.cos(me.heading - state.lean), Math.sin(me.heading - state.lean)];
+    scene.parked = null; if (view.away < 5) scene.faces([]); else drawCar(me, ax, ay);
+    if (state.mode !== 'drive') for (let f = Math.ceil(state.at/3)*3; f + 3 <= last; f += 3) for (const y of [-.8, .8]) {
+      const [a, b] = [f, f + 3].map(k => { const m = pose(0, k), h = Math.atan2(m[6], m[2]); return [m[3] + Math.sin(h)*y, m[7] - Math.cos(h)*y, m[11] - FLOOR]; });
+      list.push([a, b, [1, 1, 1, .5*(1 - (f - state.at)/last)], 2]);
+    }
     for (const o of asked) {
-      const gone = level(o.asked[state.weather]?.drawn ?? 1) === 'gone', chosen = state.chosen === o;
-      for (const [a, b] of o.edges) list.push([a, b, [...(gone ? MISSING : NORMAL), chosen || gone ? 1 : .5], o.row, chosen ? 5 : gone ? 3 : 1.5]);
+      const m = pose(o.row), lost = gone(o), chosen = state.chosen === o; if (!m) continue;
+      if (lost || chosen || state.look === 'objects') for (const [a, b] of o.edges) list.push([put(m, a), put(m, b), lost ? [1, .25, .2, chosen ? 1 : .55] : [1, 1, 1, chosen ? 1 : .35], chosen ? 2.5 : 1.2]);
+      if (!lost) continue;
+      if (o.kind === 'Person' || o.kind === 'Rider') for (const p of body(o)) ghosts.push(...put(m, p));
+      const own = dots.get(o.row) ?? []; for (let i = 0; i < Math.min(own.length, 2400); i += 3) ghosts.push(...put(m, [own[i], own[i + 1], own[i + 2]]));
     }
-    view.lines(list);
+    const k = scene.canvas.width/scene.canvas.clientWidth; for (const line of list) line[3] *= k;
+    scene.lines(list); scene.dots(new Float32Array(ghosts));
   }
 
-  // What the real car's LiDAR says about it: trees and walls hide people too, and have no label.
+  // Short labels over the ones who are missing, the closest first.
+  const tags = Array.from({ length: small ? 2 : 4 }, () => $('tags').appendChild(document.createElement('button')));
+  tags.forEach(tag => { tag.type = 'button'; tag.hidden = true; tag.onclick = () => choose(tag.thing); });
+  function label() {
+    const me = car().at, wide = scene.canvas.clientWidth, head = document.querySelector('header').getBoundingClientRect(), taken = [];
+    const list = asked.filter(o => gone(o) || state.chosen === o).map(o => { const m = pose(o.row); return m && { o, away: Math.hypot(m[3] - me[0], m[7] - me[1]), at: onScreen(put(m, [0, 0, o.size[2]/2 + .15])) }; })
+      .filter(t => t?.at && t.away < 60 && t.at[0] > 60 && t.at[0] < wide - 60 && t.at[1] > 90 && !(t.at[0] < head.right + 80 && t.at[1] < head.bottom + 40)).sort((a, b) => (b.o === state.chosen) - (a.o === state.chosen) || a.away - b.away)
+      .filter(t => !taken.some(([x, y]) => Math.abs(x - t.at[0]) < 150 && Math.abs(y - t.at[1]) < 34) && taken.push(t.at));
+    tags.forEach((tag, i) => {
+      const t = list[i]; tag.hidden = !t; if (!t) return;
+      tag.thing = t.o; tag.className = gone(t.o) ? 'gone' : ''; tag.textContent = `${gone(t.o) ? 'Missing ' + KINDS[t.o.kind].toLowerCase() : KINDS[t.o.kind]}, ${t.away.toFixed(0)} m`;
+      tag.style.transform = `translate(${t.at[0].toFixed(1)}px, ${t.at[1].toFixed(1)}px) translate(-50%, -100%)`;
+    });
+  }
+
+  // ------------------------------------------------------------ words and the table
+
   const freely = o => o.free === undefined ? '' : o.free >= .7 ? ' On the real drive it stood in plain view.' : o.free >= .3 ? ' On the real drive something hid a part of it.' : ' On the real drive something without a label hid most of it.';
-
   function say() {
-    const o = state.chosen, here = asked.filter(x => level(x.asked[state.weather]?.drawn ?? 1) === 'gone');
+    const o = state.chosen, here = asked.filter(gone);
     if (o) {
-      const gone = Object.entries(o.asked).filter(([, a]) => level(a.drawn) === 'gone').length;
-      const a = o.asked[state.weather], seen = a.looks.filter(([, found]) => found).length;
-      $('said').textContent = `${KINDS[o.kind]}, ${o.near.toFixed(0)} m away at the closest: found in ${seen} of the ${a.looks.length} frames looked at here, and not found in ${gone} of the ${Object.keys(o.asked).length} videos.${freely(o)}`;
+      const none = Object.values(o.asked).filter(a => level(a) === 'gone').length, a = o.asked[state.weather], seen = a?.looks.filter(([, found]) => found).length;
+      $('said').textContent = `${KINDS[o.kind]}, ${o.near.toFixed(0)} m away at the closest: ${a ? `found in ${seen} of the ${a.looks.length} frames looked at here, and ` : ''}not found in ${none} of the ${Object.keys(o.asked).length} videos.${freely(o)}`;
     } else {
-      const people = here.filter(x => x.kind === 'Person' || x.kind === 'Rider').length;
-      $('said').textContent = here.length ? `${here.length} of the ${asked.length} road users that should be in plain view were not found in this video${people ? `, ${people} of them people` : ''}.` : `All ${asked.length} road users that should be in plain view were found in this video.`;
+      const lost = here.filter(x => x.kind === 'Person' || x.kind === 'Rider').length;
+      $('said').textContent = here.length ? `${here.length} of the ${asked.length} road users that should be in plain view were not found in this video${lost === here.length ? ', all of them people' : lost ? `, ${lost} of them people` : ''}.` : `All ${asked.length} road users that should be in plain view were found in this video.`;
     }
   }
-
   function table() {
-    const weathers = stage.weathers, [head, body] = [document.querySelector('thead'), document.querySelector('tbody')];
-    const cell = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text });
-    const top = cell('tr'); top.append(cell('th', 'Closest it comes'), ...weathers.map(w => { const th = cell('th', NAMES[w]); th.dataset.weather = w; return th; })); head.append(top);
+    const cell = (tag, text = '') => Object.assign(document.createElement(tag), { textContent: text }), top = cell('tr');
+    top.append(cell('th', 'Closest'), ...stage.weathers.map(w => { const th = cell('th', NAMES[w]); th.dataset.weather = w; return th; })); document.querySelector('thead').append(top);
     for (const o of asked) {
       const row = cell('tr'), name = cell('td', KINDS[o.kind]); name.append(cell('small', `${o.near.toFixed(0)} m`)); row.append(name); row.tabIndex = 0;
-      for (const w of weathers) {
+      for (const w of stage.weathers) {
         const td = cell('td'), a = o.asked[w]; td.dataset.weather = w;
-        if (a) { const mark = cell('i'); mark.className = level(a.drawn); mark.title = `${NAMES[w]}: ${LEVELS[level(a.drawn)]}`; mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', mark.title); td.append(mark); }
+        if (a) { const mark = cell('i'); mark.className = level(a); mark.title = `${NAMES[w]}: ${LEVELS[level(a)]}`; mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', mark.title); td.append(mark); }
         row.append(td);
       }
       row.onclick = e => { const w = e.target.closest('[data-weather]')?.dataset.weather ?? state.weather; choose(state.chosen === o && w === state.weather ? null : o, w); };
       row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); } };
-      o.line = row; body.append(row);
+      o.line = row; document.querySelector('tbody').append(row);
     }
-    for (const w of weathers) {
-      const button = cell('button', NAMES[w]); button.type = 'button'; button.setAttribute('role', 'radio'); button.dataset.weather = w; button.onclick = () => change(w); $('weathers').append(button);
-    }
+    for (const w of stage.weathers) $('weathers').append(option(NAMES[w], () => change(w), { weather: w }));
+    for (const [name, title] of [['follow', 'Follow'], ['drive', 'Drive'], ['above', 'Above']]) $('cameras').append(option(title, () => { Object.assign(state, { mode: name, pull: 5, yaw: 0, tilt: 0, zoom: 1 }); refresh(); }, { mode: name }));
+    for (const [name, title] of [['picture', 'Picture'], ['depth', 'Distance'], ['objects', 'Objects']]) $('looks').append(option(title, () => { state.look = name; refresh(); }, { look: name }));
   }
-
+  function option(text, act, data) { const button = Object.assign(document.createElement('button'), { type: 'button', textContent: text, onclick: act }); button.setAttribute('role', 'radio'); Object.assign(button.dataset, data); return button; }
   function refresh() {
-    const marks = new Uint8Array(stage.objects.length + 1);
-    for (const o of asked) marks[o.row] = +(level(o.asked[state.weather]?.drawn ?? 1) === 'gone');
-    view.mark(marks); lines(); say();
-    for (const e of document.querySelectorAll('[data-weather]')) { const on = e.dataset.weather === state.weather; if (e.tagName === 'BUTTON') e.setAttribute('aria-checked', on); else e.classList.toggle('now', on); }
+    say(); dirty = true;
+    for (const key of ['weather', 'mode', 'look']) for (const e of document.querySelectorAll(`[data-${key}]`)) { const on = e.dataset[key] === state[key]; e.tagName === 'BUTTON' ? e.setAttribute('aria-checked', on) : e.classList.toggle('now', on); }
     for (const o of asked) o.line.setAttribute('aria-selected', state.chosen === o);
+    $('steer').hidden = state.mode === 'above'; scene.bare = state.mode === 'above' && state.look === 'picture';
+  }
+  /** Turns to a road user, at a moment at which it should be in plain view. */
+  async function choose(o, weather = state.weather) {
+    Object.assign(state, { chosen: o, yaw: 0, tilt: 0, zoom: 1 }); const looks = o?.asked[weather]?.looks.map(([frame]) => frame);
+    if (looks && (state.at < looks[0] || state.at > looks.at(-1))) { play(false); state.at = looks[looks.length >> 1]; }
+    refresh(); if (weather !== state.weather) await change(weather);
   }
 
-  // Goes to a moment at which the object should be in plain view.
-  async function choose(o, weather = state.weather) {
-    state.chosen = o; state.aim = null; state.away = o ? 12 : 21; state.pitch = o ? .3 : .42; state.yaw = 0;
-    const looks = o?.asked[weather]?.looks.map(([frame]) => frame);
-    if (looks && (state.frame < looks[0] || state.frame > looks.at(-1))) { play(false); state.frame = looks[looks.length >> 1]; }
-    if (weather !== state.weather) await change(weather); else if (looks) await jump(state.frame);
-    refresh(); if (screen) overlay(); redraw();
-  }
+  // ------------------------------------------------------------ another weather sweeps through the street
 
   let turn = 0;
   async function change(weather) {
-    const mine = ++turn, next = await video(weather); if (mine !== turn) return;
-    screen?.pause(); await seek(next, state.frame); if (mine !== turn) return;
-    screen = next; state.weather = weather; view.fresh = true; painted = ''; take(); refresh(); if (state.playing) screen.play();
+    const mine = ++turn, wait = part => { $('wait').textContent = `Loading ${NAMES[weather].toLowerCase()}, ${Math.round(part*100)}%`; };
+    try {
+      if (!scene.streets.has(weather)) {
+        const exact = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, image = (end, options) => get(folder + weather + end, 'blob').then(blob => createImageBitmap(blob, options));
+        wait(0); const [pack, sky, detail, far] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null)]);
+        if (mine !== turn) return; scene.add(weather, pack, sky, detail, far);
+      }
+    } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }
+    $('wait').textContent = ''; if (weather === state.weather) return;
+    const from = state.weather; state.weather = weather; wave = from && !calm ? { from, began: null, radius: 0, done: 0, middle: car().at } : null;
+    for (const name of [...scene.streets.keys()].slice(0, small ? -2 : -4)) if (name !== weather && name !== from) scene.remove(name);
+    refresh(); screen?.pause(); const next = await video(weather); if (mine === turn) screen = next;
   }
-  async function jump(frame) { if (screen) { await seek(screen, frame); take(); } }
-  function play(on) { state.playing = on; $('play').classList.toggle('on', on); $('play').setAttribute('aria-label', on ? 'Pause' : 'Play'); if (screen) on ? screen.play().catch(() => play(false)) : screen.pause(); }
 
-  // The view hangs behind the car, or beside the chosen object, and turns with the pointer.
-  function place() {
-    const c = pose(0, state.frame), heading = Math.atan2(c[6], c[2]), car = [c[3], c[7], c[11]];
-    let aim = [car[0] + 9*Math.cos(heading), car[1] + 9*Math.sin(heading), car[2] - .6];
-    if (state.chosen && there(state.chosen.row)) aim = inWorld(state.chosen.row, [0, 0, 0]);
-    state.aim = state.aim ? state.aim.map((v, i) => v + (aim[i] - v)*.18) : aim;
-    if (Math.hypot(...aim.map((v, i) => v - state.aim[i])) > .01) dirty = true;
-    const yaw = heading + Math.PI + state.yaw, flat = Math.cos(state.pitch)*state.away;
-    return [[state.aim[0] + flat*Math.cos(yaw), state.aim[1] + flat*Math.sin(yaw), state.aim[2] + Math.sin(state.pitch)*state.away], state.aim];
-  }
-  const canvas = $('cloud'), fingers = new Map();
-  canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); };
-  canvas.onpointerup = canvas.onpointercancel = e => fingers.delete(e.pointerId);
-  const zoom = by => { state.away = Math.min(90, Math.max(3, state.away*by)); redraw(); }, spin = (x, y) => { state.yaw -= x; state.pitch = Math.min(1.5, Math.max(.04, state.pitch + y)); redraw(); };
+  // ------------------------------------------------------------ hands
+
+  function play(on) { state.playing = on; $('play').classList.toggle('on', on); $('play').setAttribute('aria-label', on ? 'Pause' : 'Play'); dirty = true; }
+  const canvas = scene.canvas, fingers = new Map(); let pressed = null;
+  const spin = (x, y) => { const wide = state.chosen ? 3.2 : state.mode === 'drive' ? .6 : 1; state.yaw = clamp(state.yaw + x, -wide, wide); state.tilt = clamp(state.tilt + y, state.mode === 'above' ? -.6 : -.14, .6); dirty = true; };
+  const zoom = by => { state.zoom = clamp(state.zoom*by, .45, 2); dirty = true; };
+  canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); pressed = fingers.size === 1 ? [e.clientX, e.clientY] : null; };
+  canvas.onpointercancel = e => fingers.delete(e.pointerId);
+  canvas.onpointerup = e => {
+    fingers.delete(e.pointerId); if (!pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 6) return;
+    const box = canvas.getBoundingClientRect(), [x, y] = [e.clientX - box.left, e.clientY - box.top]; let best = null;
+    for (const o of asked) {
+      const m = pose(o.row), seen = m && o.corners.map(p => onScreen(put(m, p))); if (!seen || seen.includes(null)) continue;
+      const [xs, ys] = [0, 1].map(k => seen.map(p => p[k])), away = Math.min(...seen.map(p => p[2]));
+      if (x > Math.min(...xs) - 8 && x < Math.max(...xs) + 8 && y > Math.min(...ys) - 8 && y < Math.max(...ys) + 8 && !(best?.away < away)) best = { o, away };
+    }
+    choose(best && best.o !== state.chosen ? best.o : null);
+  };
   canvas.onpointermove = e => {
     const old = fingers.get(e.pointerId); if (!old) return;
     const apart = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); }, before = fingers.size === 2 && apart();
     fingers.set(e.pointerId, [e.clientX, e.clientY]);
-    if (before) zoom(before/Math.max(1, apart())); else if (fingers.size === 1) spin((e.clientX - old[0])*.006, (e.clientY - old[1])*.005);
+    if (before) zoom(before/Math.max(1, apart())); else if (fingers.size === 1) spin((e.clientX - old[0])*.004, (e.clientY - old[1])*.003);
   };
-  canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY))*.0025)); }, { passive: false });
-  canvas.onkeydown = e => { const move = { ArrowLeft: () => spin(-.12, 0), ArrowRight: () => spin(.12, 0), ArrowUp: () => spin(0, .08), ArrowDown: () => spin(0, -.08), '+': () => zoom(.85), '=': () => zoom(.85), '-': () => zoom(1.18), ' ': () => play(!state.playing) }[e.key]; if (move) { e.preventDefault(); move(); } };
-  $('play').onclick = () => play(!state.playing);
-  $('time').oninput = e => { play(false); jump(+e.target.value); };
-  $('reset').onclick = () => choose(null);
-  new ResizeObserver(() => { const k = Math.min(devicePixelRatio, 2); canvas.width = canvas.clientWidth*k; canvas.height = canvas.clientHeight*k; dirty = true; }).observe(canvas);
+  canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(clamp(e.deltaY, -60, 60)*.002)); }, { passive: false });
+  const STEER = { ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right' };
+  addEventListener('keydown', e => {
+    if (e.target.closest('input, select, tr') || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (STEER[e.key]) { state.keys.add(STEER[e.key]); e.preventDefault(); dirty = true; } else if (e.key === ' ' && e.target.tagName !== 'BUTTON') { e.preventDefault(); play(!state.playing); }
+    else if (e.key === 'Escape') choose(null); else if (e.key === '+' || e.key === '=') zoom(.85); else if (e.key === '-') zoom(1.18);
+  });
+  addEventListener('keyup', e => state.keys.delete(STEER[e.key])); addEventListener('blur', () => state.keys.clear());
+  for (const button of $('steer').children) {
+    button.onpointerdown = e => { button.setPointerCapture(e.pointerId); state.keys.add(button.value); dirty = true; };
+    button.onpointerup = button.onpointercancel = () => state.keys.delete(button.value); button.oncontextmenu = e => e.preventDefault();
+  }
+  $('play').onclick = () => play(!state.playing); $('time').oninput = e => { play(false); state.at = +e.target.value; dirty = true; };
+  const fit = () => { canvas.width = Math.round(canvas.clientWidth*sharp); canvas.height = Math.round(canvas.clientHeight*sharp); dirty = true; };
+  new ResizeObserver(fit).observe(canvas);
   canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); $('wait').textContent = 'The graphics card stopped answering. Reload the page.'; });
+  scene.onorder = () => { dirty = true; };
 
-  table();
-  await change(stage.weathers.includes('Sunny') ? 'Sunny' : stage.weathers[0]);
-  $('wait').textContent = '';
-  (function loop() {
-    take();
-    if (dirty) { dirty = false; const [eye, aim] = place(); view.draw(state.frame, eye, aim, state.sky, state.road, MISSING); }
-    requestAnimationFrame(loop);
-  })();
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) play(true);
-  for (const weather of stage.weathers) await video(weather);
+  // ------------------------------------------------------------ frame by frame
+
+  table(); fit(); const first = wanted.get('weather'); await change(stage.weathers.includes(first) ? first : street.first ?? stage.weathers[0]); if (!calm) {   // what the car filmed, and then the camera draws back, unless somebody has taken over
+    play(true); const wait = setTimeout(() => { Object.assign(state, { mode: 'follow', pull: 1.2 }); refresh(); }, 1800);
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'click', 'input']) addEventListener(event, () => clearTimeout(wait), { once: true, capture: true });
+  }
+  let before = performance.now(), slow = 0, still = 0;
+  requestAnimationFrame(function loop(now) {
+    requestAnimationFrame(loop); const passed = now - before, seconds = clamp(passed/1000, 0, .1); before = now;
+    // A device that cannot keep up gets fewer pixels, not fewer pictures.
+    if (state.playing && passed < 500) { slow = passed > 30 ? slow + 1 : Math.max(0, slow - .5); if (slow > 25 && sharp > .55) { sharp *= .82; slow = 0; fit(); } }
+    if (state.playing) { state.at += seconds*stage.rate*SPEED; if (state.at >= last) { state.at = 0; state.side = 0; view.aim = null; } $('time').value = state.at; dirty = true; }
+    if (wave) { wave.began ??= now; const t = (now - wave.began)/2600; wave.radius = 150*t*t*t + 14*t; wave.done = t; if (t >= 1) wave = null; dirty = true; }
+    const old = camera; camera = move(seconds);
+    if (old && camera.eye.concat(camera.ahead).some((v, i) => Math.abs(v - old.eye.concat(old.ahead)[i]) > 2e-4)) dirty = true;
+    if (!dirty && ++still > 3) return; if (dirty) still = 0; dirty = false;
+    for (let row = 1; row <= stage.objects.length; row++) places.set(pose(row) ?? new Float32Array(12), row*12);
+    const names = wave ? [wave.from, state.weather] : [state.weather]; names.forEach(arrange); scene.moved(places); scene.order(names, camera);
+    marks(); scene.draw(camera, state.weather, wave, state.look); label(); film();
+  });
 }
+const SPEED = .5;   // of real time: the stretch is only five seconds long
 start().catch(error => { console.error(error); $('wait').textContent = 'The street could not be shown here. It needs a recent browser with WebGL 2.'; });
