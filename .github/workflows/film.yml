@@ -75,15 +75,20 @@ jobs:
       - run: uv run rebuild/film.py pictures/large pictures/stood.json "$FILM"
       - run: gh release upload streets "$FILM" --clobber
 
-  show:
+  road:
     needs: keep
     if: ${{ !cancelled() }}
+    permissions: { contents: write, actions: write }
+    uses: ./.github/workflows/road.yml
+    with: { streets: "${{ inputs.streets }}" }
+
+  # One list after the other, so that machines are left for everything else that needs one.
+  rest:
+    needs: road
+    if: ${{ !cancelled() && inputs.rest != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { actions: write }
+    env: { FROM: "${{ inputs.from }}", REST: "${{ inputs.rest }}" }
     steps:
-      - run: gh workflow run pages.yml
-      # One list after the other, so that machines are left for everything else that needs one.
-      - if: ${{ !cancelled() && inputs.rest != '[]' }}
-        env: { FROM: "${{ inputs.from }}", REST: "${{ inputs.rest }}" }
-        run: gh workflow run film.yml -f from="$FROM" -f streets="$(jq -c '.[0]' <<< "$REST")" -f rest="$(jq -c '.[1:]' <<< "$REST")"
+      - run: gh workflow run film.yml -f from="$FROM" -f streets="$(jq -c '.[0]' <<< "$REST")" -f rest="$(jq -c '.[1:]' <<< "$REST")"

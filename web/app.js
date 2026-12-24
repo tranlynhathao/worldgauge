@@ -262,7 +262,7 @@ async function start() {
     try {
       if (!scene.streets.has(weather)) {
         const exact = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, image = (end, options) => get(folder + weather + end, 'blob').then(blob => createImageBitmap(blob, options));
-        wait(0); const [pack, sky, detail, far, road] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null), get(folder + weather + '.road', 'arrayBuffer').catch(() => null)]);
+        wait(0); const [pack, sky, detail, far, road] = await Promise.all([load(folder + weather + '.street', part => mine === turn && wait(part)), image('.webp'), image('.detail.webp', exact).catch(() => null), image('.far.webp', exact).catch(() => null), raw ? null : get(folder + weather + '.road', 'arrayBuffer').catch(() => null)]);
         if (mine !== turn) return; scene.add(weather, pack, sky, detail, far); if (road) await scene.pave(weather, road);
       }
     } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }

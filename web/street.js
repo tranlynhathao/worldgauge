@@ -136,15 +136,20 @@ precision highp float; in vec2 at; out vec4 o; uniform sampler2D picture, found,
 uniform mat3 turn; uniform vec3 eye; uniform vec4 plot, front; uniform vec2 band; uniform float focal, paved;
 float ground(vec2 p) { return textureLod(level, (p - plot.xy)*rise, 0.).r; }
 void pave() {
-  vec3 ray = vec3(at*screen/2./focal, 1)*turn, p; float down = max(-ray.z, 1e-3), near = max((eye.z - band.y)/down, 0.), far = min((eye.z - band.x)/down, 150.), mid;
-  for (int i = 0; i < 10; i++) { mid = (near + far)/2.; p = eye + ray*mid; if (p.z > ground(p.xy)) near = mid; else far = mid; }   // where the ray meets the ground
-  vec3 a = eye + ray*near, b = eye + ray*far; float over = a.z - ground(a.xy), under = ground(b.xy) - b.z; p = mix(a, b, clamp(over/max(over + under, 1e-5), 0., 1.));
-  vec2 on = (p.xy - plot.xy)*plot.zw; vec4 road = textureGrad(laid, on, dFdx(on), dFdy(on)); if (road.a == 0. || ray.z >= 0.) return;
-  vec2 whole = vec2(textureSize(where, 0)), q = (gl_FragCoord.xy/screen + jitter/2.)*whole - .5, f = fract(q); ivec2 last = ivec2(whole) - 1; float fit = 0.;
+  vec3 ray = vec3(at*screen/2./focal, 1)*turn; if (ray.z > -1e-3) return;
+  vec2 whole = vec2(textureSize(where, 0)), q = (gl_FragCoord.xy/screen + jitter/2.)*whole - .5, f = fract(q); ivec2 last = ivec2(whole) - 1; vec3 spots[4]; float some = 0.;
   for (int k = 0; k < 4; k++) {   // between the pixels of the board, so that the edges of what stands on the road stay smooth
-    ivec2 c = ivec2(k & 1, k >> 1); vec4 t = texelFetch(where, clamp(ivec2(floor(q)) + c, ivec2(0), last), 0); if (t.w < .5) continue;
-    vec3 seen = eye + ray*t.w/max(t.x, 1e-4); vec2 w = mix(1. - f, f, vec2(c)); fit += w.x*w.y*t.w*smoothstep(.6, .95, t.y/t.w)*(1. - smoothstep(.08, .18, max(abs(seen.z - ground(seen.xy)), .7*abs(seen.z - p.z))));
+    ivec2 c = ivec2(k & 1, k >> 1); vec4 t = texelFetch(where, clamp(ivec2(floor(q)) + c, ivec2(0), last), 0); spots[k] = vec3(0); if (t.w < .5) continue;
+    vec3 seen = eye + ray*t.w/max(t.x, 1e-4); vec2 w = mix(1. - f, f, vec2(c));
+    spots[k] = vec3(w.x*w.y*t.w*smoothstep(.6, .95, t.y/t.w), abs(seen.z - ground(seen.xy)), seen.z); if (spots[k].y < .18) some += spots[k].x;
   }
+  if (some == 0.) return;
+  float near = max((eye.z - band.y)/-ray.z, 0.), far = min((eye.z - band.x)/-ray.z, 150.);
+  for (int i = 0; i < 10; i++) { float mid = (near + far)/2.; vec3 p = eye + ray*mid; if (p.z > ground(p.xy)) near = mid; else far = mid; }   // where the ray meets the ground
+  vec3 a = eye + ray*near, b = eye + ray*far; float over = a.z - ground(a.xy), under = ground(b.xy) - b.z, away = mix(near, far, clamp(over/max(over + under, 1e-5), 0., 1.));
+  vec3 p = eye + ray*away, x = vec3(1, 0, 0)*turn/focal, y = vec3(0, 1, 0)*turn/focal; vec2 on = (p.xy - plot.xy)*plot.zw;
+  vec4 road = textureGrad(laid, on, away*(x.xy - ray.xy*x.z/ray.z)*plot.zw, away*(y.xy - ray.xy*y.z/ray.z)*plot.zw); float fit = 0.;
+  for (int k = 0; k < 4; k++) fit += spots[k].x*(1. - smoothstep(.08, .18, max(spots[k].y, .7*abs(spots[k].z - p.z))));
   float edge = front.w < 0. ? 0. : 1. - smoothstep(0., 1.2 + .03*front.w, abs(distance(p, front.xyz) - front.w));
   o.rgb = mix(o.rgb, mix(road.rgb, vec3(1), .75*edge)*o.a, fit*road.a*paved);
 }

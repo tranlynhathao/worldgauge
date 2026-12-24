@@ -23,7 +23,7 @@ jobs:
           path: build/site/stages
           key: stages-${{ hashFiles('web/streets.json', 'src/worldgauge/stage.py', 'src/worldgauge/lidar.py', 'src/worldgauge/judge.py', 'measurements/*/found.jsonl.gz') }}
       - run: uv sync --locked --no-dev
-      - run: gh release download streets --dir streets --pattern "*.street" --pattern "*.webp" --pattern "*.fine" --pattern "*.inside" --pattern "*.behind"
+      - run: gh release download streets --dir streets --pattern "*.street" --pattern "*.webp" --pattern "*.fine" --pattern "*.inside" --pattern "*.behind" --pattern "*.road"
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: web/site.sh
         env: { WORLDGAUGE: uv run --no-sync worldgauge }
