@@ -2,6 +2,7 @@ import { Scene, load } from './street.js';
 import { Chart } from './chart.js';
 import { Shots, pieces } from './shots.js';
 import { Lens, corners, edges, walker, rider } from './shapes.js';
+import { People } from './people.js';
 
 const $ = id => document.getElementById(id);
 const NAMES = { Foggy: 'Fog', Golden_hour: 'Golden', Morning: 'Morning', Night: 'Night', Rainy: 'Rain', Snowy: 'Snow', Sunny: 'Sun' };
@@ -18,6 +19,8 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, small = mat
 const CAMERAS = { follow: { away: 11.5, ahead: 3.5, pitch: .145, low: -.45 }, drive: { away: 0, ahead: 0, pitch: -.175, low: 0 }, above: { away: 56, ahead: 13, pitch: .96, low: -1.5 } };
 
 // What the viewer adds to a weather: a glow around its lamps, the beams of the car, and what falls.
+// How the people who are put into a street are lit: how much light there is, how hard it comes from one side, and what the air takes of them a metre.
+const LIGHT = { Sunny: { bright: .95, warm: .8 }, Morning: { bright: .85, warm: .4 }, Golden_hour: { bright: .85, warm: .5 }, Foggy: { bright: .85, haze: .02 }, Rainy: { bright: .7, haze: .004 }, Snowy: { bright: .75, haze: .008 }, Night: { bright: .6, warm: .06 } };
 const AIR = { Night: { glow: .9, beam: 1 }, Foggy: { glow: .25, beam: .3 }, Rainy: { glow: .35, beam: .4, rain: true }, Snowy: { glow: .3, beam: .3, snow: true } };
 
 const percent = share => `${(100*share).toFixed(0)}\u202f%`;
@@ -43,12 +46,14 @@ async function start() {
 
   const scene = new Scene($('world')), alone = wanted.has('photograph'), raw = alone || wanted.has('raw'), lens = new Lens(stage.lens, stage.size);
   scene.wheels('car.gz').then(() => { dirty = true; }, () => {});   // without it the street is still there
+  if (!raw) get('people.pack', 'arrayBuffer').then(async bytes => { const people = new People(scene, bytes); await people.ready; scene.people = people; refresh(); }).catch(() => {});   // until then, figures of tubes
   const way = Array.from({ length: 14 }, (_, i) => { const m = pose(0, i*last/13); return [m[3], m[7]]; });
   const rows = new Map(stage.objects.map((o, i) => [o.id, i + 1]));
   const asked = stage.objects.map((o, i) => ({ ...o, row: i + 1, edges: edges(o.size), corners: corners(o.size) })).filter(o => o.asked).sort((a, b) => a.near - b.near);
+  const folk = asked.filter(alive);   // everybody has their own clothes
   // Where the only figure is that of a neighbour, one of the two is missing.
   for (const o of asked) for (const [w, a] of Object.entries(o.asked)) a.either = a.state === 'unclear' && asked.find(n => n.id === a.rival)?.asked[w]?.state === 'drawn';
-  const state = { weather: null, at: 0, playing: false, pace: 1, mode: calm ? 'follow' : 'drive', pull: 5, look: 'picture', chosen: null, yaw: 0, tilt: 0, zoom: 1, side: 0, lean: 0, keys: new Set() };
+  const state = { weather: null, at: 0, playing: false, pace: 1, mode: calm ? 'follow' : 'drive', pull: 5, look: 'picture', chosen: null, yaw: 0, tilt: 0, zoom: 1, side: 0, lean: 0, back: false, red: 1, keys: new Set() };   // `red` from 1 to 0: how much those who are missing look it
   scene.filmed(stage.lens, stage.size, Float32Array.from({ length: (stage.objects.length + 1)*KEYS.length*12 }, (_, n) => {   // from a thing to the camera at a key frame
     const row = n/KEYS.length/12 | 0, key = KEYS[(n/12 | 0) % KEYS.length], i = (n/4 | 0) % 3, k = n % 4, eye = pose(0, key), m = row ? pose(row, key) : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     return m ? [0, 1, 2].reduce((sum, j) => sum + eye[4*j + i]*(m[4*j + k] - (k === 3 ? eye[4*j + 3] : 0)), 0) : 0;
@@ -215,21 +220,23 @@ async function start() {
   }
   function marks() {
     const list = [], ghosts = [], limbs = [], cars = [], me = car(), [ax, ay] = [Math.cos(me.heading - state.lean), Math.sin(me.heading - state.lean)];
-    scene.parked = null; if (view.away >= 5) drawCar(me, ax, ay);
+    scene.parked = null; if (view.away >= 5) drawCar(me, ax, ay); if (scene.people) scene.people.list = [];
     if (state.mode !== 'drive') for (let f = Math.ceil(state.at/3)*3; f + 3 <= last; f += 3) for (const y of [-.8, .8]) {
       const [a, b] = [f, f + 3].map(k => { const m = pose(0, k), h = Math.atan2(m[6], m[2]); return [m[3] + Math.sin(h)*y, m[7] - Math.cos(h)*y, m[11] - FLOOR]; });
       list.push([a, b, [1, 1, 1, .5*(1 - (f - state.at)/last)], 2]);
     }
     for (const o of asked) {
-      const m = pose(o.row), lost = gone(o), chosen = state.chosen === o; if (!m) continue;
+      const m = pose(o.row), lost = gone(o) || state.back && state.red < .5 && either(o) && alive(o), chosen = state.chosen === o; if (!m) continue;
       const shaped = lost && (alive(o) || KINDS[o.kind] === 'Car');
       const how = o.asked[state.weather] && level(o.asked[state.weather]), ink = state.look === 'objects' && how ? PAPER[how === 'either' ? 'found' : how] : [1, 1, 1];
       if (lost && !shaped || chosen || state.look === 'objects') for (const [a, b] of o.edges) list.push([put(m, a), put(m, b), lost ? [1, .25, .2, chosen ? 1 : .55] : [...ink, chosen ? 1 : .5], chosen ? 2.5 : 1.2]);
       if (!lost) continue;
       if (alive(o)) {
         const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]];
-        for (const [a, b, r, s] of o.kind === 'Rider' ? rider(o.size, g.far) : walker(o.size, g.step, g.stride, g.speed)) limbs.push(...put(stand, a), r, ...put(stand, b), s);
+        if (scene.people) scene.people.put({ ...g, who: folk.indexOf(o), at: [m[3], m[7], m[11] - o.size[2]/2], high: Math.min(2, o.size[2]), rides: o.kind === 'Rider', time: state.at/stage.rate, missing: state.red, slack: chosen ? 4 : .35 });
+        else for (const [a, b, r, s] of o.kind === 'Rider' ? rider(o.size, g.far) : walker(o.size, g.step, g.stride, g.speed)) limbs.push(...put(stand, a), r, ...put(stand, b), s);
       } else if (shaped) { const n = Math.hypot(m[0], m[4]); cars.push({ at: [m[3], m[7], m[11] - o.size[2]/2], heading: [m[0]/n, m[4]/n], grow: [o.size[0]/4.36, o.size[1]/2.05, o.size[2]/1.15] }); }
+      if (scene.people && alive(o) && !chosen) continue;   // what the LiDAR measured of them, where that does not cover them
       const own = dots.get(o.row) ?? []; for (let i = 0; i < Math.min(own.length, 2400); i += 3) ghosts.push(...put(m, [own[i], own[i + 1], own[i + 2]]));
     }
     const k = scene.canvas.width/scene.canvas.clientWidth; for (const line of list) line[3] *= k;
@@ -253,16 +260,16 @@ async function start() {
       for (const o of asked) { const a = o.asked[name], near = a && alive(o) && beyond(o), m = near && pose(o.row); if (near && near.away < 30) chart.band([[m[3], m[7]], near.place], .16, [...PAPER[level(a) === 'either' ? 'gone' : level(a)], .95]); }
     }
     for (const o of every) {
-      const m = pose(o.row); if (!m) continue; const a = o.asked?.[name], how = a ? level(a) : null, ink = PAPER[how === 'either' ? 'gone' : how], at = [m[3], m[7]], n = Math.hypot(m[0], m[4]) || 1, heading = [m[0]/n, m[4]/n], [long, wide, high] = o.size, person = alive(o), reach = person ? .5*long + .55 : Math.hypot(long, wide)/2 + .35, foot = m[11] - high/2; if (how && person) chart.band(ways.get(o), .14, [...ink, .5]); if (Math.abs(foot - chart.ground(...at)) > .4) chart.level = foot;
+      const m = pose(o.row); if (!m) continue; const a = o.asked?.[name], how = a ? level(a) : null, back = how === 'gone' && state.back && alive(o), ink = back ? [1, 1, 1] : PAPER[how === 'either' ? 'gone' : how], at = [m[3], m[7]], n = Math.hypot(m[0], m[4]) || 1, heading = [m[0]/n, m[4]/n], [long, wide, high] = o.size, person = alive(o), reach = person ? .5*long + .55 : Math.hypot(long, wide)/2 + .35, foot = m[11] - high/2; if (how && person) chart.band(ways.get(o), .14, [...ink, .5]); if (Math.abs(foot - chart.ground(...at)) > .4) chart.level = foot;
       if (objects && o.asked) stage.weathers.forEach((w, i) => { const b = o.asked[w], now = w === name, part = 2*Math.PI/stage.weathers.length, from = up - i*part - .05; if (b) chart.arc(at, reach, reach + (now ? .85 : .5), from, from - part + .1, [...PAPER[level(b) === 'either' ? 'gone' : level(b)], now ? 1 : .8]); });
       else if (how && (person || how === 'gone')) {
-        if (how === 'gone') { chart.arc(at, 0, reach, 0, 2*Math.PI, [...ink, .3]); chart.arc(at, reach + 2.2*beat, reach + 2.2*beat + .16, 0, 2*Math.PI, [...ink, .9*(1 - beat)]); }
+        if (how === 'gone' && !back) { chart.arc(at, 0, reach, 0, 2*Math.PI, [...ink, .3]); chart.arc(at, reach + 2.2*beat, reach + 2.2*beat + .16, 0, 2*Math.PI, [...ink, .9*(1 - beat)]); }
         if (how === 'either') { chart.arc(at, reach, reach + .2, up, up + Math.PI, [...PAPER.gone, 1]); chart.arc(at, reach, reach + .2, up + Math.PI, up + 2*Math.PI, [...PAPER.found, 1]); }
         else if (how === 'unclear') for (let i = 0; i < 8; i++) chart.arc(at, reach, reach + .16, i*Math.PI/4, i*Math.PI/4 + .5, [...ink, .9]); else chart.arc(at, reach, reach + (how === 'gone' ? .24 : .16), 0, 2*Math.PI, [...ink, 1]);
       }
       const pale = (c, much) => c.map(v => v + (.86 - v)*much);
       if (person) {
-        const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]], tint = how === 'gone' ? [...ink, .75] : how ? [...pale(ink, .55), .15] : [.42, .46, .53, 0];
+        const g = gait(o), [x, y] = g.way, stand = [x, -y, 0, m[3], y, x, 0, m[7], 0, 0, 1, m[11]], tint = back ? [.93, .82, .7, .1] : how === 'gone' ? [...ink, .75] : how ? [...pale(ink, .55), .15] : [.42, .46, .53, 0];
         chart.person((o.kind === 'Rider' ? rider(o.size, g.far) : walker(o.size, g.step, g.stride, g.speed)).map(([a, b, r, s]) => [put(stand, a), put(stand, b), r, s]), tint);
       } else {
         chart.shadow(at, heading, long, wide, .55);
@@ -290,7 +297,7 @@ async function start() {
       .filter(t => !taken.some(([x, y]) => Math.abs(x - t.at[0]) < (above ? 230 : 150) && Math.abs(y - t.at[1]) < 34) && taken.push(t.at));
     tags.forEach((tag, i) => {
       const t = list[i]; tag.hidden = !t; if (!t) return;
-      tag.thing = t.o; tag.className = gone(t.o) ? 'gone' : ''; tag.textContent = gone(t.o) ? `A ${KINDS[t.o.kind].toLowerCase()} should be here, ${t.away.toFixed(0)} m` : `${KINDS[t.o.kind]}, ${t.away.toFixed(0)} m`;
+      const back = state.back && alive(t.o); tag.thing = t.o; tag.className = gone(t.o) && !back ? 'gone' : ''; tag.textContent = !gone(t.o) ? `${KINDS[t.o.kind]}, ${t.away.toFixed(0)} m` : back ? `Put back, ${t.away.toFixed(0)} m` : `A ${KINDS[t.o.kind].toLowerCase()} should be here, ${t.away.toFixed(0)} m`;
       tag.style.transform = `translate(${t.at[0].toFixed(1)}px, ${t.at[1].toFixed(1)}px) translate(${above ? '26px, -50%' : '-50%, -100%'})`;
     });
   }
@@ -324,6 +331,10 @@ async function start() {
       const counts = stage.weathers.map(w => [w, lost(w).length]), [low, high] = [Math.min, Math.max].map(pick => pick(...counts.map(([, n]) => n))), those = n => { const names = counts.filter(([, k]) => k === n).map(([w]) => WHEN[w]); return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]; };
       $('said').textContent = [out.length ? `${out.length} of the ${many} road users that the real car had in plain view ${are(out.length)} not in this video${who}.` : `${there === many ? `All ${many}` : `${there} of the ${many}`} road users that the real car had in plain view ${are(there)} in this video.`,
         close && `The closest of them should be ${close.toFixed(0)} m from the way of the car.`].filter(Boolean).join(' ');
+      if (state.back && people.length) {
+        $('said').textContent = `${people.length === 1 ? 'The person who is' : `The ${people.length} people who are`} missing in this video ${people.length === 1 ? 'is' : 'are'} back where the real car saw them.`;
+        $('more').textContent = 'The real drive tells where everybody was, how tall they are, which way they went and how fast. It does not tell what they looked like: these are ready-made 3D people in the light of this street.'; return;
+      }
       $('more').textContent = [high > low && `The seven videos differ only in the weather, but ${low || 'nobody'} ${are(low || 1)} missing ${those(low)}, and ${high} ${those(high)}.`, unsure && `For ${unsure} more it cannot be told.`, `In all ${tally.videos} videos that were checked, rain, snow and night leave out ${percent(tally.all.hard)} of the people, the morning and the sun ${percent(tally.all.easy)}.`].filter(Boolean).join(' ');
     }
   }
@@ -387,7 +398,7 @@ async function start() {
     say(); dirty = true;
     for (const key of ['weather', 'mode', 'look']) for (const e of document.querySelectorAll(`[data-${key}]`)) { const on = e.dataset[key] === state[key]; e.tagName === 'BUTTON' ? e.setAttribute('aria-checked', on) : e.classList.toggle('now', on); }
     for (const o of asked) o.line.setAttribute('aria-selected', state.chosen === o);
-    $('steer').hidden = state.mode === 'above';
+    $('steer').hidden = state.mode === 'above'; $('back').hidden = !scene.people || !lost(state.weather).some(alive); $('back').setAttribute('aria-pressed', state.back);
     scene.inked(new Float32Array([0, 0, 0, 0, ...stage.objects.flatMap((o, i) => { const a = o.asked && asked.find(p => p.row === i + 1).asked[state.weather]; return a ? [...PAPER[level(a) === 'either' ? 'found' : level(a)], 1] : KINDS[o.kind] ? [.5, .55, .64, .8] : [0, 0, 0, 0]; })]));
   }
   /** Turns to a road user, at a moment at which it should be in plain view. */
@@ -468,6 +479,7 @@ async function start() {
     button.onpointerdown = e => { button.setPointerCapture(e.pointerId); state.keys.add(button.value); dirty = true; };
     button.onpointerup = button.onpointercancel = () => state.keys.delete(button.value); button.oncontextmenu = e => e.preventDefault();
   }
+  $('back').onclick = () => { state.back = !state.back; refresh(); };
   $('play').onclick = () => play(!state.playing); $('pace').onclick = () => { state.pace = state.pace === 1 ? .5 : 1; $('pace').setAttribute('aria-pressed', state.pace !== 1); }; $('time').oninput = e => { play(false); state.at = +e.target.value; dirty = true; };
   // The screen in its own pixels, and the Gaussians, which are soft anyway, in about those of the page.
   const pixels = Math.min(devicePixelRatio || 1, small ? 1.75 : 2), soft = small ? .9 : 1.1;
@@ -516,6 +528,7 @@ async function start() {
       if (state.at >= last || state.at < old - last/2) { if (state.at >= last) state.at = 0; state.side = 0; view.aim = null; kept?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 400, easing: 'ease-out' }); kept = null; }
       $('time').value = state.at; dirty = true;
     }
+    const red = state.back ? 0 : 1; if (state.red !== red) { state.red += (red - state.red)*(1 - Math.exp(-seconds*7)); if (calm || Math.abs(red - state.red) < .01) state.red = red; dirty = true; }
     if (wave) { wave.began ??= time; const t = (time - wave.began)/2600; wave.radius = 150*t*t*t + 14*t; wave.done = t; if (t >= 1) wave = null; dirty = true; }
     const old = camera; camera = move(seconds); bounce(seconds);
     if (old && camera.eye.concat(camera.ahead).some((v, i) => Math.abs(v - old.eye.concat(old.ahead)[i]) > 2e-4)) dirty = true;
@@ -533,7 +546,7 @@ async function start() {
     scene.shot = shot && shots.shown ? { ...shot, amount: shots.shown, whole: shots.shown === 1 && shot.cost < 1.2 && shots.covers(shot, camera, canvas, canvas.clientWidth < 700 ? .12 : 0) } : null;
     const air = { ...AIR[state.weather] }; if (air.glow && scene.shot && view.away < 3) air.glow *= 1 - shots.shown;   // the video has its own
     const high = chart?.ready && (state.mode === 'above' || view.away > 18) ? 1 : 0; if (chart && chart.shown !== high) { chart.shown += (high - chart.shown)*(1 - Math.exp(-seconds*9)); if (Math.abs(high - chart.shown) < .01) chart.shown = high; dirty = true; }
-    if (!chart?.shown || chart.shown < 1) { marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, ...air, ...(calm || state.mode === 'above') && { snow: false, rain: false } }); }
+    if (!chart?.shown || chart.shown < 1) { marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, light: LIGHT[state.weather], ...air, ...(calm || state.mode === 'above') && { snow: false, rain: false } }); }
     if (chart?.shown) { plan(); chart.draw(camera, state.look, [scene.streets.get(state.weather), scene.streets.get(wave?.from)], wave, car().at, from => scene.drive(from, state.weather, scene.parked)); }
     label(); measure(); film();
     if (state.playing && state.at > last - 2 && !kept) { kept = $('end'); Object.assign(kept, { width: canvas.width, height: canvas.height }); kept.getContext('2d').drawImage(canvas, 0, 0); }   // the end fades into the beginning

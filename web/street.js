@@ -477,7 +477,7 @@ export class Scene {
   /** Takes a street under a name: its Gaussians, the map of what is far away, and for the key frames their detail and their distances, with how far their picture is to be trusted as a last layer. */
   add(name, pack, image, detail, far) {
     const gl = this.gl, street = { drawn: 0, order: gl.createBuffer(), array: gl.createVertexArray() }; this.remove(name);
-    street.around = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, street.around); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    street.around = gl.createTexture(); street.wide = image.width; gl.bindTexture(gl.TEXTURE_2D, street.around); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image);
     for (const [key, value] of [['MIN_FILTER', gl.LINEAR_MIPMAP_LINEAR], ['MAG_FILTER', gl.LINEAR], ['WRAP_S', gl.REPEAT], ['WRAP_T', gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_' + key], value);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindVertexArray(street.array); gl.bindBuffer(gl.ARRAY_BUFFER, street.order);
@@ -601,7 +601,7 @@ export class Scene {
   }
 
   /** Draws one street, or while a wave runs from `middle` the old one outside of `radius` and the new one inside. `air` says what is in it: the time, a glow, beams, snow or rain, and whether nothing has moved since the last picture. */
-  draw(camera, now, wave = null, look = 'picture', { time = 0, glow = 0, beam = 0, snow = false, rain = false, still = false } = {}) {
+  draw(camera, now, wave = null, look = 'picture', { time = 0, glow = 0, beam = 0, snow = false, rain = false, still = false, light = {} } = {}) {
     const gl = this.gl, { width, height } = this.canvas, board = this.film && this.streets.get(now)?.detail ? this.board() : null;
     const part = (i, base) => { let sum = 0; for (let f = 1/base; i; i = Math.floor(i/base), f /= base) sum += f*(i%base); return sum - .5; }, n = ++this.count%32 + 1;
     const real = look === 'picture', shot = !wave && this.shot, lean = !!(board && shot?.whole);   // where repaired pictures show everything, only how far away it is still has to be drawn
@@ -627,6 +627,7 @@ export class Scene {
       gl.enable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[3]); this.use('MIX', camera, { picture: board.picture, found: board.found, where: board.where, laid: street.laid ?? this.nothing, level: street.level ?? this.nothing },
         { ...street.plot, grid: ['1i', Math.max(1, Math.round(width/board.wide))], paved: ['1f', +(!this.plain && !!street.laid)], front: ['4fv', wave ? [...wave.middle, wave.radius] : [0, 0, 0, -1]] }); whole();
     });
+    const folk = this.people?.list.length, hazy = folk && light.haze > 0; let shown = this.nothing;
     const where = board?.where ?? this.nothing, far = this.parked ? Math.hypot(...this.parked.at.map((v, i) => v - camera.eye[i])) : 0;
     if (board) {
       const seen = this.seen, known = seen && !wave && seen.now === now, to = this.count & 1, picture = lean ? board.picture : board.past[to]; gl.disable(gl.BLEND); this.seen = null;
@@ -634,8 +635,8 @@ export class Scene {
         gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[4 + to]); this.use('SETTLE', camera, { picture: board.last, where, before: board.past[1 - to] }, { most: ['1f', known ? still ? 63 : 9 : 0], still: ['1i', +still], stood: ['3fv', seen?.eye ?? camera.eye], zoomed: ['1f', seen?.focal ?? camera.focal], turned: ['Matrix3fv', seen?.turn ?? new Float32Array(9)] }); whole();
         this.seen = { now, eye: [...camera.eye], focal: camera.focal, turn: [0, 1, 2].flatMap(k => [camera.side[k], camera.up[k], camera.ahead[k]]) };
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, width, height); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, picture); if (glow) gl.generateMipmap(gl.TEXTURE_2D);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glow ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, width, height); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, picture); if (glow || hazy) gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glow || hazy ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); shown = picture;
       this.use('LAST', camera, { picture, where, now: this.now, then: shot?.then ?? this.nothing, shots: shot?.pictures ?? this.none, distances: shot?.distances ?? this.none, inks: this.inks ?? this.nothing }, { look: ['1i', ['picture', 'depth', 'objects'].indexOf(look)],
         lean: ['1i', +lean], coarser: ['1f', lean ? Math.log2(width/board.wide) : 0], film: ['1f', shot?.amount ?? 0], ...shot && { fit: ['2fv', shot.fit], 'layers[0]': ['1fv', shot.layers], 'eyes[0]': ['3fv', shot.eyes], 'turns[0]': ['Matrix3fv', shot.turns] },
         parked: ['1f', +!!this.parked], glow: ['1f', real ? glow : 0], beam: ['1f', real && this.parked ? beam : 0], crisp: ['1f', .17], lamp: ['3fv', this.parked?.at ?? camera.eye], heading: ['2fv', this.parked?.heading ?? [1, 0]] }); whole(); gl.enable(gl.BLEND);
@@ -649,9 +650,10 @@ export class Scene {
     if (this.dotCount) { gl.bindVertexArray(this.dotArray); this.use('DOT', camera, {}, { tint: ['3fv', [1, .2, .15]] }); gl.drawArrays(gl.POINTS, 0, this.dotCount); }
     if (this.faceCount) { gl.bindVertexArray(this.faceArray); this.use('FACE', camera); gl.drawArrays(gl.TRIANGLES, 0, this.faceCount); }
     const cars = this.car ? [...this.ghosts.map(g => ({ ...g, ghost: .9 })), ...(this.parked ? [this.parked] : [])] : [];
-    if (this.streets.has(now) && (cars.length || this.limbCount)) {
+    if (this.streets.has(now) && (cars.length || this.limbCount || folk)) {
       const fine = this.smooth(); gl.bindFramebuffer(gl.FRAMEBUFFER, fine.many); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
       if (this.limbCount) { gl.bindVertexArray(this.limbArray); this.use('LIMB', camera, { where }, { time: ['1f', time] }); gl.drawArraysInstanced(gl.TRIANGLES, 0, 504, this.limbCount); }
+      if (folk) this.people.draw(camera, this.streets.get(now), where, shown, { ...light, heading: this.parked?.heading ?? light.heading });
       for (const car of cars) this.drive(camera, now, car, where, time);
       gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.bindVertexArray(null);
       this.joined(fine);

@@ -31,7 +31,8 @@ header p { margin: 0; max-width: 54ch; font-size: 17px; line-height: 1.4; font-w
 button { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; border-radius: 8px; min-height: 44px; padding: 4px 12px; cursor: pointer; }
 :focus-visible { outline: 3px solid var(--gone); outline-offset: 2px; }
 #controls { pointer-events: none; position: absolute; inset: auto 20px max(20px, env(safe-area-inset-bottom)); display: grid; gap: 8px; justify-items: start; }
-.choice, #play, #pace, #time { pointer-events: auto; }
+.choice, #play, #pace, #time, #back { pointer-events: auto; }
+.top { display: flex; gap: 8px; max-width: 100%; } #back { flex: none; min-height: 50px; padding: 0 16px; border-radius: 11px; background: #0e1114d9; color: #fff; white-space: nowrap; } #back:hover { background: #2a2e32; } #back[aria-pressed=true] { background: #fff; color: #15181b; }
 
 .choice { display: flex; gap: 2px; padding: 3px; border-radius: 11px; background: #0e1114d9; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .choice button { flex: none; padding: 4px 13px; font-weight: 500; white-space: nowrap; }
@@ -85,6 +86,7 @@ footer p { margin: 0 0 8px; } a { color: inherit; }
   #stage { height: 82svh; min-height: 480px; } aside { border: 0; overflow: visible; } #picture { position: relative; }
   header { padding: 14px 16px 50px; } header p { font-size: 15px; } #street { margin-top: 8px; }
   #controls { inset: auto 10px 10px; gap: 6px; } .bar { gap: 6px; } .choice button { padding: 4px 9px; min-height: 42px; font-size: 15px; } .pair { gap: 6px; }
+  .top { display: contents; } #back { grid-area: 1/1; justify-self: center; align-self: center; min-height: 44px; z-index: 1; } #steer { grid-area: 1/1; }
   #weathers { width: 100%; } #weathers button { flex: 1 1 0; padding: 4px 0; font-size: clamp(11px, 3.3vw, 15px); line-height: 1.25; } #weathers b { display: block; width: max-content; min-width: 17px; margin: 1px auto 0; font-size: 12px; line-height: 17px; }
   #said { margin-inline: 18px; font-size: 18px; } .key, #more, #proof, #moment figcaption, footer { margin-inline: 18px; } #table { padding: 0 6px; }
 }

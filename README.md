@@ -127,7 +127,7 @@ python3 -m http.server -d build/site
 
 **The street from above.** One camera sees too little for this view, so it does not come from the video at all. It is the real street: the map of the scene, with every lane, crossing, line and sign, and the road, the houses and the trees as the LiDAR of the drive measured them. Everybody who should be there moves on it, in the colour of what was found. One look shows how far away they are and how close they come to the way of the car, another shows for each of them what all seven weathers made of them.
 
-**Who is missing.** They walk, ride and drive through the street in red. Where they are and how fast they go comes from the labels, and only how they move their arms and legs is made up.
+**Who is missing.** They walk, ride and drive through the street in red. *Put them back* takes the red off the people: then they are in the light and the haze of the street and behind what stands in front of them, as if the video had shown them. Where they are, how tall they are and how fast they go comes from the labels. What they look like does not: they are ready-made people, whose steps are as long as that pace asks for.
 
 ## Next to other tools
 
@@ -154,7 +154,7 @@ What Worldgauge adds is how far such an answer can be trusted. It counts its own
 | `crates/python` | Their Python bindings |
 | `src/worldgauge` | The dataset, the detector, the judge, the LiDAR and the command line |
 | `web` | The viewer, in WebGL 2 without libraries |
-| `rebuild` | How the two networks run without a GPU, and how the viewer's car was simplified |
+| `rebuild` | How the two networks run without a GPU, and how the viewer's car and people were made |
 | `measurements` | Which videos were looked at and what was found in them |
 | `fuzz` | Damaged archives for the reader |
 
@@ -165,4 +165,4 @@ uv run pytest
 
 ## Licence
 
-Apache 2.0. The dataset is NVIDIA's, under CC BY 4.0, the weights of Instant NuRec and Harmonizer are under the NVIDIA Open Model License, and Real-ESRGAN is under the BSD 3-Clause licence. The viewer's car is simplified from [Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept) by Eric Chadwick, © 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, without its logos. The icons in the drawing are [Lucide](https://lucide.dev)'s (ISC) and the typeface is Barlow (OFL). Built on NVIDIA Cosmos.
+Apache 2.0. The dataset is NVIDIA's, under CC BY 4.0, the weights of Instant NuRec and Harmonizer are under the NVIDIA Open Model License, and Real-ESRGAN is under the BSD 3-Clause licence. The viewer's car is simplified from [Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept) by Eric Chadwick, © 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, without its logos. Its people are from [Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox), © 2020 Microsoft, under the MIT licence. The icons in the drawing are [Lucide](https://lucide.dev)'s (ISC) and the typeface is Barlow (OFL). Built on NVIDIA Cosmos.
