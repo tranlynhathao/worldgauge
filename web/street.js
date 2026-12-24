@@ -171,11 +171,24 @@ void main() {
 // The finished picture: sharper (contrast adaptive sharpening, after AMD FidelityFX CAS), with a glow around lamps, and with the shade and the beams of the car.
 const LAST = [AROUND[0], `#version 300 es
 precision highp float; precision highp sampler2D; in vec2 at; out vec4 o; uniform sampler2D picture, where; uniform mat3 turn; uniform vec3 eye, lamp; uniform vec2 screen, jitter, heading; uniform float focal, glow, beam, crisp, parked;
+uniform sampler2D first, second; uniform vec3 firstEye, secondEye; uniform mat3 firstTurn, secondTurn; uniform vec4 film;
+// A place as a repaired picture shows it that was taken from close by, sharper than plain filtering.
+vec4 taken(sampler2D shot, vec3 stood, mat3 turned, vec3 to) {
+  vec3 q = turned*(to - stood); vec2 u = q.xy/max(q.z, 1e-3)*film.xy, size = vec2(textureSize(shot, 0)), x = vec2(.5 + u.x, .5 - u.y)*size, m = floor(x - .5) + .5, f = x - m;
+  vec2 a = f*(-.5 + f*(1. - .5*f)), b = 1. + f*f*(-2.5 + 1.5*f), d = f*(.5 + f*(2. - 1.5*f)), e = f*f*(-.5 + .5*f), g = b + d, mid = (m + d/g)/size, low = (m - 1.)/size, high = (m + 2.)/size;
+  vec4 sum = vec4(textureLod(shot, vec2(mid.x, low.y), 0.).rgb, 1)*g.x*a.y + vec4(textureLod(shot, vec2(low.x, mid.y), 0.).rgb, 1)*a.x*g.y + vec4(textureLod(shot, mid, 0.).rgb, 1)*g.x*g.y
+    + vec4(textureLod(shot, vec2(high.x, mid.y), 0.).rgb, 1)*e.x*g.y + vec4(textureLod(shot, vec2(mid.x, high.y), 0.).rgb, 1)*g.x*e.y;
+  return vec4(clamp(sum.rgb/sum.a, 0., 1.), q.z > 0. ? 1. - smoothstep(.5, .54, max(abs(u.x), abs(u.y))) : 0.);
+}
 #define P(x, y) texelFetch(picture, clamp(here + ivec2(x, y), ivec2(0), last), 0).rgb
 void main() {
   ivec2 here = ivec2(gl_FragCoord.xy), last = textureSize(picture, 0) - 1; vec2 uv = gl_FragCoord.xy/screen;
   vec3 c = P(0, 0), n = P(0, 1), s = P(0, -1), e = P(1, 0), w = P(-1, 0), low = min(c, min(min(n, s), min(e, w))), high = max(c, max(max(n, s), max(e, w)));
   vec3 k = -crisp*sqrt(clamp(min(low, 1. - high)/max(high, 1e-4), 0., 1.)); c = clamp((c + (n + s + e + w)*k)/(1. + 4.*k), 0., 1.);
+  if (film.w > 0.) {
+    vec4 t = textureLod(where, uv + jitter/2., 0.); vec3 to = eye + vec3(at*screen/2./focal, 1)*turn*(t.w > .5 ? t.w/max(t.x, 1e-4) : 9e4);
+    vec4 a = taken(first, firstEye, firstTurn, to), b = taken(second, secondEye, secondTurn, to), both = mix(a, b, film.z); c = mix(c, both.rgb, film.w*both.a);
+  }
   if (parked > 0.) {
     vec4 t = textureLod(where, uv + jitter/2., 0.); vec3 p = eye + vec3(at*screen/2./focal, 1)*turn*t.w/max(t.x, 1e-4) - lamp; vec2 q = vec2(dot(p.xy, heading), dot(p.xy, vec2(-heading.y, heading.x)));
     if (t.w > .5) {
@@ -530,7 +543,10 @@ export class Scene {
       this.seen = { now, look, bare: this.bare, eye: [...camera.eye], focal: camera.focal, turn: [0, 1, 2].flatMap(k => [camera.side[k], camera.up[k], camera.ahead[k]]) };
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, past); if (glow) gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glow ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
-      this.use('LAST', camera, { picture: past, where }, { parked: ['1f', +!!(real && this.parked)], glow: ['1f', real ? glow : 0], beam: ['1f', real && this.parked ? beam : 0], crisp: ['1f', real ? .17 : 0], lamp: ['3fv', this.parked?.at ?? [0, 0, 0]], heading: ['2fv', this.parked?.heading ?? [1, 0]] }); whole(); gl.enable(gl.BLEND);
+      const shot = real && !wave && this.shot, flat = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+      this.use('LAST', camera, { picture: past, where, first: shot ? shot.pictures[0] : this.nothing, second: shot ? shot.pictures[1] : this.nothing }, {
+        film: ['4fv', shot ? [...shot.fit, shot.part, shot.amount] : [0, 0, 0, 0]], firstEye: ['3fv', shot ? shot.stood[0].eye : camera.eye], secondEye: ['3fv', shot ? shot.stood[1].eye : camera.eye], firstTurn: ['Matrix3fv', shot ? shot.stood[0].turn : flat], secondTurn: ['Matrix3fv', shot ? shot.stood[1].turn : flat],
+        parked: ['1f', +!!(real && this.parked)], glow: ['1f', real ? glow : 0], beam: ['1f', real && this.parked ? beam : 0], crisp: ['1f', real ? .17 : 0], lamp: ['3fv', this.parked?.at ?? [0, 0, 0]], heading: ['2fv', this.parked?.heading ?? [1, 0]] }); whole(); gl.enable(gl.BLEND);
     }
     const fall = (from, to) => {
       if (!real || wave || !(snow || rain)) return; gl.bindVertexArray(null);

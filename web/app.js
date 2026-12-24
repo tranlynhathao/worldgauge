@@ -1,4 +1,5 @@
 import { Scene, load } from './street.js';
+import { Shots } from './shots.js';
 import { Lens, corners, edges, walker, rider } from './shapes.js';
 
 const $ = id => document.getElementById(id);
@@ -35,7 +36,7 @@ async function start() {
   }
   const put = (m, p) => [0, 1, 2].map(i => m[4*i]*p[0] + m[4*i + 1]*p[1] + m[4*i + 2]*p[2] + m[4*i + 3]);
 
-  const scene = new Scene($('world')), lens = new Lens(stage.lens, stage.size);
+  const scene = new Scene($('world')), shots = new Shots(scene.gl, () => { dirty = true; }), raw = new URLSearchParams(location.search).has('raw'), lens = new Lens(stage.lens, stage.size);
   scene.wheels('car.gz').then(() => { dirty = true; }, () => {});   // without it the street is still there
   const way = Array.from({ length: 14 }, (_, i) => { const m = pose(0, i*last/13); return [m[3], m[7]]; }), beyond = (a, b, far) => { const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return b.map((v, k) => v + (v - a[k])/long*far); };
   scene.way.set([beyond(way[1], way[0], 9), ...way, beyond(way[12], way[13], 45)].flat());
@@ -258,7 +259,7 @@ async function start() {
       }
     } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }
     $('wait').textContent = ''; if (weather === state.weather) return;
-    const from = state.weather; state.weather = weather; wave = from && !calm ? { from, began: null, radius: 0, done: 0, middle: car().at } : null;
+    const from = state.weather; state.weather = weather; if (!raw) shots.load(weather, folder + weather + '.film').catch(() => {}); wave = from && !calm ? { from, began: null, radius: 0, done: 0, middle: car().at } : null;
     for (const name of [...scene.streets.keys()].slice(0, small ? -2 : -4)) if (name !== weather && name !== from) scene.remove(name);
     refresh(); screen?.pause(); const next = await video(weather); if (mine === turn) screen = next;
   }
@@ -343,6 +344,11 @@ async function start() {
       for (let row = 1; row <= stage.objects.length; row++) places.set(pose(row) ?? new Float32Array(12), row*12);
       const names = wave ? [wave.from, state.weather] : [state.weather]; names.forEach(arrange); scene.moved(places); late = !scene.order(names, camera);
     }
+    // From behind the car the repaired pictures are shown; the further one looks around, the more of the street in 3D itself.
+    const shot = state.mode === 'follow' && state.look === 'picture' && !wave && shots.name === state.weather ? shots.at(state.at, state.playing) : null; let want = 0;
+    if (shot) { const { eye, ahead } = shot.stood[0], turned = Math.acos(Math.min(1, camera.ahead.reduce((sum, v, i) => sum + v*ahead[i], 0))); want = (1 - smooth((turned - .1)/.3))*(1 - smooth((Math.hypot(...camera.eye.map((v, i) => v - eye[i])) - 2)/5)); }
+    shots.shown += (want - shots.shown)*(1 - Math.exp(-seconds*8)); if (Math.abs(want - shots.shown) > .004) dirty = true; else shots.shown = want;
+    scene.shot = shot && shots.shown ? { ...shot, amount: shots.shown } : null;
     marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, ...AIR[state.weather], ...(calm || state.mode === 'above') && { snow: false, rain: false } }); label(); film();
   });
 }
