@@ -2,7 +2,7 @@
 
 Checks generated driving worlds against the 3D scenes they were made from, object by object.
 
-[![The viewer. A car drives along an avenue that was rebuilt in 3D from a generated video, and a red figure with the words Missing person, 47 m stands where the labels have somebody and the video does not. Beside it are that video and a table of who was found in each of seven weathers.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=avenue)
+[![The viewer. A silver car drives along an avenue at sunset that was rebuilt in 3D from a generated video. A red, see-through car and a red figure marked Missing person, 37 m show who is in the labels and not in the video. Beside it are that video and a table of who was found in each of seven weathers.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=avenue)
 
 **[Walk through three of the streets in the browser](https://tranlynhathao.github.io/worldgauge/)**
 
