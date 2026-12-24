@@ -9,6 +9,7 @@ on:
     inputs:
       streets: { description: 'Which ones, such as ["avenue-Sunny", "crowd-Night"]', required: true }
       from: { description: Seen from where, required: true, default: '["inside", "behind"]' }
+      rest: { description: 'Lists of streets to go on with afterwards, such as [["crowd-Snowy"]]', required: true, default: '[]' }
 
 permissions: { contents: read }
 
@@ -82,3 +83,7 @@ jobs:
     permissions: { actions: write }
     steps:
       - run: gh workflow run pages.yml
+      # One list after the other, so that machines are left for everything else that needs one.
+      - if: ${{ !cancelled() && inputs.rest != '[]' }}
+        env: { FROM: "${{ inputs.from }}", REST: "${{ inputs.rest }}" }
+        run: gh workflow run film.yml -f from="$FROM" -f streets="$(jq -c '.[0]' <<< "$REST")" -f rest="$(jq -c '.[1:]' <<< "$REST")"
