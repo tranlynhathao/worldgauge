@@ -181,10 +181,10 @@ void main() {
     if (t.w > .5) {
       float edge = length(max(abs(q) - vec2(1.75, .55), 0.)) - .35, dim = 1. - smoothstep(-.4, 1., edge); c *= 1. - .88*parked*dim*dim*(1. - smoothstep(.15, .5, p.z));
       float cone = 1. - smoothstep(.16, .5, abs(q.y - clamp(q.y, -.7, .7))/max(q.x - 1.5, .2)); vec2 back = (q + vec2(3.3, 0))/vec2(1.3, 1.1);
-      c += beam*(c*1.15 + .02)*vec3(1., .96, .86)*cone*smoothstep(2., 5., q.x)*exp(-q.x/20.)*(1. - smoothstep(.6, 2.6, p.z)) + beam*vec3(.2, .012, .01)*exp(-dot(back, back))*(1. - smoothstep(.1, .4, p.z));
+      vec3 more = (c + .02)*vec3(1., .96, .86)*cone*smoothstep(2., 5., q.x)*exp(-q.x/18.)*(1. - .7*smoothstep(.1, .5, p.z))*(1. - smoothstep(.6, 2.6, p.z)) + vec3(.2, .012, .01)*exp(-dot(back, back))*(1. - smoothstep(.1, .4, p.z)); c += beam*more*(1. - c);
     }
   }
-  if (glow > 0.) { vec3 sum = vec3(0); for (int i = 0; i < 10; i++) { float a = float(i)*2.4, r = .004 + .0045*float(i); sum += max(textureLod(picture, uv + r*vec2(cos(a)*screen.y/screen.x, sin(a)), 3. + .3*float(i)).rgb - .55, 0.); } c += glow*sum/10.; }
+  if (glow > 0.) { vec3 sum = vec3(0); for (int i = 0; i < 10; i++) { float a = float(i)*2.4, r = .004 + .0045*float(i); sum += max(textureLod(picture, uv + r*vec2(cos(a)*screen.y/screen.x, sin(a)), 3. + .3*float(i)).rgb - .55, 0.); } c += glow*sum/10.*(1. - c); }
   o = vec4(c, 1);
 }`];
 
