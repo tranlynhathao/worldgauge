@@ -79,8 +79,10 @@ def test_the_road_goes_on_behind_the_start_with_its_lines(built):  # noqa: F811
     whole[dashes] = 0.9
     whole[y > 4] = (0.6, 0.5, 0.4)
     known = x > 2 + 0.2 * np.abs(y)
-    begun, unseen = road.goes_on(plan, world, np.where(known[..., None], whole, 0), known)
+    begun, share = road.goes_on(plan, world, np.where(known[..., None], whole, 0), known)
+    unseen = share == 1
     back = unseen & ~known
+    assert ((share > 0.2) & (share < 0.8) & known)[np.abs(y) < 5].any()  # the two pass into each other
     assert back[np.abs(y) < 5].sum() * cell**2 > 90 and not unseen[x > 5].any()
     wide = (np.abs(np.abs(y) - 2) > 0.2) & (np.abs(y - 4) > 0.2)  # away from the edges of what is painted
     assert np.abs(begun - whole)[back & wide].max() < 0.02

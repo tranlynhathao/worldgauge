@@ -13,11 +13,15 @@ from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
 from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from worldgauge import _core, vehicle
 from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Object, Scene
+
+if TYPE_CHECKING:
+    from worldgauge.lidar import Ground
 
 KEYS = np.linspace(0, FRAMES - 1, 18).round().astype(int)  # the frames that the network is given
 WIDE, HIGH = 784, 448  # and their size, cut out of the middle of a picture 815 pixels wide
@@ -36,7 +40,7 @@ FITS = 0.5  # the share of its pixels that a vehicle must cover for the video to
 # Classes of Cityscapes, and one of the network's own.
 _GROUND, _THIN, _SKY, _PEOPLE, _VEHICLES = (0, 1, 9), (5, 6, 7), 10, (11, 12, 17, 18), (13, 14, 15, 16)
 _MOVABLE = _PEOPLE + _VEHICLES
-_BONNET = 1
+_BONNET, _SIGN = 1, 7
 
 
 @dataclass
@@ -67,7 +71,8 @@ class Cloud:
 
 @dataclass
 class Street:
-    """`things[i]` is the object a Gaussian belongs to, or "", and the key frame it is only seen at, or -1."""
+    """`things[i]` is the object a Gaussian belongs to, or "", and the key frame it is only seen at, or -1. It is
+    -2 for the signs, which stand still like the rest, but are as a single frame shows them."""
 
     scene: Scene
     cloud: Cloud
@@ -409,6 +414,36 @@ def classes(frames: Mapping[int, np.ndarray]) -> np.ndarray:
     return np.stack([segment(frames[f])[y, x].reshape(HIGH, WIDE) for f in KEYS]).astype(np.uint8)
 
 
+def outlined(classes: np.ndarray, frames: Mapping[int, np.ndarray]) -> np.ndarray:
+    """The same with the borders between classes moved onto the edges of the pictures. As the model gives them,
+    what stands before something else begins up to five pixels too far to the left."""
+    x, y = np.minimum(_pixels().astype(int), (WIDTH - 1, HEIGHT - 1)).T
+    pictures = (frames[f][y, x].reshape(HIGH, WIDE, 3) / np.float32(255) for f in KEYS)
+    return np.stack([_outlined(what, picture) for what, picture in zip(classes, pictures, strict=True)])
+
+
+def _outlined(what: np.ndarray, picture: np.ndarray, reach: int = 6) -> np.ndarray:
+    """One guided filter (He, Sun and Tang 2013) for each class. Every pixel goes to the class that has most of it,
+    if there is any of that class at most `reach` pixels away."""
+    from scipy import ndimage
+
+    def mean(v: np.ndarray) -> np.ndarray:
+        return ndimage.uniform_filter(v, (2 * reach + 1,) * 2 + (0,) * (v.ndim - 2), mode="nearest")
+
+    about = mean(picture)
+    spread = mean(picture[..., None] * picture[..., None, :]) - about[..., None] * about[..., None, :]
+    turned = np.linalg.inv(spread + np.float32(2e-4) * np.eye(3, dtype=np.float32))
+    most, best = np.full(what.shape, -np.inf, np.float32), what.copy()
+    for kind in np.unique(what):
+        mine = what == kind
+        share = mean(mine.astype(np.float32))
+        slope = np.einsum("hwij,hwj->hwi", turned, mean(picture * mine[..., None]) - about * share[..., None])
+        value = (mean(slope) * picture).sum(-1) + mean(share - (slope * about).sum(-1))
+        more = ndimage.binary_dilation(mine, iterations=reach) & (value > most)
+        best[more], most[more] = kind, value[more]
+    return best
+
+
 def _pixels() -> np.ndarray:
     """The places of the network's pixels in the full picture."""
     scale = max(WIDE / WIDTH, HIGH / HEIGHT)
@@ -470,15 +505,15 @@ def _matte(mask: np.ndarray, picture: np.ndarray, reach: int) -> np.ndarray:
     return ((soft - 0.5) * 2.2 + 0.5).clip(0, 1)
 
 
-def _cut_out(scene: Scene, camera: np.ndarray, o: Object, mask: np.ndarray, picture: np.ndarray) -> Cloud | None:
-    """Somebody out of a picture, in the frame of their box: all their pixels stand where it does, and what is
-    further from the outline comes forward, up to 16 cm."""
+def _lifted(mask: np.ndarray, picture: np.ndarray, slack: float = 0.02) -> tuple[np.ndarray, ...] | None:
+    """The pixels of a mask in a picture: their rows and columns, how much of each belongs to it, how far it is
+    from the outline, and its colour without what is behind. The mask may be off by `slack` of its height."""
     from scipy import ndimage
 
     y, x = np.nonzero(mask)
     if len(y) < 20:
         return None
-    reach = int(np.clip(0.02 * np.ptp(y), 2, 6))
+    reach = int(np.clip(slack * np.ptp(y), 2, 8 if slack > 0.02 else 6))
     top, left = max(y.min() - 2 * reach, 0), max(x.min() - 2 * reach, 0)
     part = np.s_[top : y.max() + 2 * reach + 1, left : x.max() + 2 * reach + 1]
     colours = picture[part] / 255
@@ -493,8 +528,15 @@ def _cut_out(scene: Scene, camera: np.ndarray, o: Object, mask: np.ndarray, pict
     y, x = np.nonzero(soft > 0.3)
     if len(y) < 20:
         return None
-    soft, inner, colours = soft[y, x], inner[y, x], colours[y, x]
-    y, x = y + top, x + left
+    return y + top, x + left, soft[y, x], inner[y, x], colours[y, x]
+
+
+def _cut_out(scene: Scene, camera: np.ndarray, o: Object, mask: np.ndarray, picture: np.ndarray) -> Cloud | None:
+    """Somebody out of a picture, in the frame of their box: all their pixels stand where it does, and what is
+    further from the outline comes forward, up to 16 cm."""
+    if (lifted := _lifted(mask, picture)) is None:
+        return None
+    y, x, soft, inner, colours = lifted
     middle = np.array([[x.mean(), y.mean()], [x.mean() + 1, y.mean()]])
     wide = np.linalg.norm(np.diff(scene.camera.rays(middle), axis=0)) * np.linalg.norm(
         o.pose[:3, 3] - camera[:3, 3]
@@ -517,6 +559,142 @@ def _cut_out(scene: Scene, camera: np.ndarray, o: Object, mask: np.ndarray, pict
     )
 
 
+def _post(
+    street: Street,
+    frame: int,
+    middle: np.ndarray,
+    face: np.ndarray,
+    lower: float,
+    picture: np.ndarray,
+    earth: Ground,
+) -> tuple[Cloud, np.ndarray] | None:
+    """What a sign stands on, from its lower edge to the ground, and where that is. It is thin and people walk past
+    it, so the key frames have only pieces of it. Of all lines from under the middle of the sign to the ground this
+    is the one that the frame shows most unlike what is on both sides of it. It gets one colour from end to end."""
+    pose, aside = street.camera(frame), np.array([-face[1], face[0], 0])
+    heights, steps = np.arange(earth.level(middle[None])[0], lower + 0.04, 0.012), np.arange(-40, 41) * 0.01
+    line = np.r_[middle[:2], 0] + steps[:, None] * aside
+    place = (line + heights[:, None, None] * np.array([0, 0, 1])).reshape(-1, 3)
+    x, y = street.scene.camera.project((place - pose[:3, 3]) @ pose[:3, :3]).T.reshape(2, -1, len(steps))
+    seen = ((x > 0) & (x < WIDTH) & (y > 0) & (y < HEIGHT)).all(1)
+    if seen.sum() < 20:
+        return None
+    pixels = picture[y[seen].astype(int), x[seen].astype(int)] / 255
+    sides = (np.linalg.norm(pixels[:, 12:-12] - side, axis=-1) for side in (pixels[:, :-24], pixels[:, 24:]))
+    unlike, share = np.minimum(*sides), ((heights - heights[0]) / np.ptp(heights))[:, None]
+    upper, foot = (v.ravel() for v in np.meshgrid(np.arange(-6, 7), np.arange(-22, 23)))
+    # By how many steps each line is aside, at every height.
+    across = foot + (upper - foot) * share + len(steps) // 2
+    clear = np.median(unlike[np.arange(len(unlike))[:, None], (across[seen] - 12).round().astype(int)], 0)
+    if clear.max() < 0.05:
+        return None
+    across = across[:, clear > 0.95 * clear.max()].mean(1)  # the middle of those that are as good as the best
+    along = pixels[np.arange(len(pixels))[:, None], (across[seen, None] + np.arange(-8, 9)).round().astype(int)]
+    colour = np.median(along[:, 7:10].reshape(-1, 3), 0)
+    like = np.median(np.linalg.norm(along - colour, axis=-1), 0) < 0.5 * clear.max()
+    half = np.clip(0.005 * sum(np.argmin(np.r_[side, False]) for side in (like[8::-1], like[9:])), 0.02, 0.1)
+    columns = np.linspace(-1, 1, max(3, round(half / 0.0075))) * half
+    where = (across - len(steps) // 2)[:, None] * 0.01 + columns
+    place = np.r_[middle[:2], 0] + where[..., None] * aside + heights[:, None, None] * np.array([0, 0, 1])
+    count = where.size
+    return Cloud(
+        np.zeros(count, np.uint16),
+        place.reshape(-1, 3).astype(np.float32),
+        np.tile(np.float32([1, 0, 0, 0]), (count, 1)),
+        np.full((count, 3), 0.6 * max(0.012, columns[1] - columns[0]), np.float32),
+        np.full(count, 0.95, np.float32),
+        np.tile(colour.astype(np.float32), (count, 1)),
+    ), line[round(across[0])][:2]
+
+
+def _signs(
+    street: Street,
+    classes: np.ndarray,
+    position: np.ndarray,
+    bonnet: np.ndarray,
+    frames: Mapping[int, np.ndarray],
+    earth: Ground,
+) -> tuple[list[Cloud], np.ndarray]:
+    """Every sign that comes close, as the one key frame shows it that has it large, sharp and from the front:
+    flat, facing where it does there, and on a post. No two frames have it at quite the same spot, so that all of
+    them together would blur what is written on it. Also tells which pixels of the key frames show these signs."""
+    from scipy import ndimage
+
+    seen, taken, signs = [], np.zeros(classes.shape, bool), []
+    for j, frame in enumerate(KEYS):
+        pose = street.camera(frame)
+        lumps, count = ndimage.label(ndimage.binary_closing(classes[j] == _SIGN))
+        for i in range(1, count + 1):
+            y, x = np.nonzero((lumps == i) & (classes[j] == _SIGN) & np.isfinite(position[j]).all(-1))
+            if len(y) < 12:
+                continue
+            place = position[j][y, x]
+            middle = np.median(place, 0)
+            near = place[np.linalg.norm(place - middle, axis=1) < 1.2, :2]
+            if len(near) < 12:
+                continue
+            look = middle - pose[:3, 3]
+            far = np.linalg.norm(look)
+            _, (long, short), ways = np.linalg.svd(near - near.mean(0), full_matrices=False)
+            whole = y.min() > 1 and x.min() > 1 and y.max() < HIGH - 2 and x.max() < WIDE - 2
+            flat = long > 2.5 * short and np.ptp((near - near.mean(0)) @ ways[0]) < 1.5
+            good = whole and flat and len(y) >= 300 and far < 20 and not bonnet[y, x].any()
+            face = np.array([-ways[0, 1], ways[0, 0], 0])
+            worth = 0.0
+            if good:  # what is written on it stands out where the picture is sharp
+                inner = _enlarge(ndimage.binary_erosion(lumps == i, iterations=4))
+                edges = ndimage.gaussian_gradient_magnitude(frames[frame].mean(-1), 0.7)[inner]
+                worth = (look @ pose[:3, 2] / far) ** 2 * edges.sum() / np.sqrt(inner.sum() + 1)
+            seen.append((worth, j, lumps == i, middle, face))
+    done = np.zeros(len(seen), bool)
+    for i in sorted(range(len(seen)), key=lambda i: -seen[i][0]):
+        worth, j, mask, middle, face = seen[i]
+        if done[i] or not worth:
+            continue
+        for k, (_, other, part, there, _) in enumerate(seen):
+            far = np.linalg.norm(there - street.camera(KEYS[other])[:3, 3])
+            if np.linalg.norm(there - middle) < 0.6 + 0.03 * far:
+                done[k] = True
+                taken[other] |= part
+        pose = street.camera(KEYS[j])
+        if (lifted := _lifted(_enlarge(mask), frames[KEYS[j]], 0.09)) is None:
+            continue
+        y, x, soft, _, colours = lifted
+        rays = street.scene.camera.rays(np.c_[x, y] + 0.5) @ pose[:3, :3].T
+        away = (middle - pose[:3, 3]) @ face / (rays @ face)
+        wide = np.linalg.norm(np.diff(street.scene.camera.rays(np.array([[640.0, 352], [641, 352]])), axis=0))
+        signs.append(
+            Cloud(
+                np.zeros(len(y), np.uint16),
+                (pose[:3, 3] + rays * away[:, None]).astype(np.float32),
+                np.tile(np.float32([1, 0, 0, 0]), (len(y), 1)),
+                np.repeat(0.5 * wide * away[:, None], 3, 1).astype(np.float32),
+                (0.97 * soft).astype(np.float32),
+                colours.astype(np.float32),
+            )
+        )
+        lower, upper = signs[-1].place[:, 2].min(), signs[-1].place[:, 2].max()
+        if post := _post(street, int(KEYS[j]), middle, face, lower, frames[KEYS[j]], earth):
+            signs.append(post[0])
+            for other, frame in enumerate(KEYS):
+                far = np.linalg.norm(middle - street.camera(frame)[:3, 3])
+                with np.errstate(invalid="ignore"):
+                    beside = np.linalg.norm(position[other][..., :2] - post[1], axis=-1) < 0.3 + 0.03 * far
+                    taken[other] |= (classes[other] == 5) & beside & (position[other][..., 2] < upper)
+    return signs, taken
+
+
+def _airy(what: np.ndarray, picture: np.ndarray) -> np.ndarray:
+    """Which pixels of plants, poles and wires show the sky behind them, in the colour that it has around them:
+    from 0 for the sky to 1."""
+    sky, thin = what == _SKY, np.isin(what, (5, 6, 8))
+    if not (sky.any() and thin.any()):
+        return np.ones(what.shape, np.float32)
+    behind = spread(np.where(sky[..., None], picture, 0), 1.0 * sky[..., None])
+    share = ((np.abs(picture - behind).max(-1) - 0.03) / 0.06).clip(0, 1)
+    return np.where(thin, share, 1).astype(np.float32)
+
+
 def _torn(position: np.ndarray, sky: np.ndarray) -> np.ndarray:
     """Pixels that hang in the air between something near and something far, or between a roof and the sky."""
     from scipy import ndimage
@@ -528,7 +706,7 @@ def _torn(position: np.ndarray, sky: np.ndarray) -> np.ndarray:
 
 
 def _pulled(away: np.ndarray, what: np.ndarray) -> np.ndarray:
-    """Pixels between people and next to them that the network takes to be as close as they are."""
+    """Pixels between people and next to them that are as close as they are. Most only seem so to the network."""
     from scipy import ndimage
 
     people, found = np.isin(what, _PEOPLE), np.zeros(what.shape, bool)
@@ -568,6 +746,7 @@ def pave(
     cell: float,
     ring: tuple[float, float],
     gone: Callable[[np.ndarray], np.ndarray],
+    level: Callable[[np.ndarray], np.ndarray],
 ) -> Cloud:
     """One layer of flat Gaussians for the ground at some distance from the car's way, also where it was hidden,
     under cars and behind them, and where nobody looked. Only where it is `gone`, seen through, there is none."""
@@ -578,18 +757,15 @@ def pave(
     at = np.floor(ground.place[:, :2] / cell).astype(int) - low
     index, weight = at[:, 0] * shape[1] + at[:, 1], trust * ground.opacity / np.maximum(away, 1) ** 4
     add = lambda values: np.bincount(index, weight * values, shape[0] * shape[1])  # noqa: E731
-    known = (
-        np.stack([add(v) for v in (ground.place[:, 2], *ground.colour.T)], 1)
-        / np.maximum(add(1.0), 1e-12)[:, None]
-    )
+    known = np.stack([add(v) for v in ground.colour.T], 1) / np.maximum(add(1.0), 1e-12)[:, None]
     best = np.zeros(shape[0] * shape[1])
     np.maximum.at(best, index, trust)
     best = best.reshape(shape)
     there = best > 0
     x, y = ((np.indices(shape).reshape(2, -1).T + 0.5 + low) * cell).T
     off = _from_path(np.c_[x, y], path).reshape(shape)
-    filled = spread(known.reshape(*shape, 4) * best[..., None], best[..., None])
-    height = ndimage.gaussian_filter(filled[..., 0], 4)
+    filled = spread(known.reshape(*shape, 3) * best[..., None], best[..., None])
+    height = level(np.c_[x, y]).reshape(shape)
     laid = (off >= ring[0]) & (off < ring[1])
     unsure = laid & (off >= 5) & ~ndimage.binary_closing(there, iterations=3)
     laid[unsure] = ~gone(np.c_[x, y, height.ravel()][unsure.ravel()])
@@ -600,7 +776,7 @@ def pave(
         np.tile(np.float32([1, 0, 0, 0]), (count, 1)),
         np.tile(np.float32([0.6 * cell, 0.6 * cell, 0.004]), (count, 1)),
         (0.95 * ((EDGE - off[laid]) / 12).clip(0, 1)).astype(np.float32),
-        filled[laid][:, 1:].clip(0, 1).astype(np.float32),
+        filled[laid].clip(0, 1).astype(np.float32),
     )
 
 
@@ -681,13 +857,20 @@ def _shade(size: np.ndarray) -> Cloud:
 
 
 def build(
-    scene: Scene, rebuilt: Mapping[str, np.ndarray], classes: np.ndarray, frames: Mapping[int, np.ndarray]
+    scene: Scene,
+    rebuilt: Mapping[str, np.ndarray],
+    classes: np.ndarray,
+    frames: Mapping[int, np.ndarray],
+    earth: Ground,
 ) -> Street:
-    """Sorts out what the network gave. `classes` are those of Cityscapes for its pixels."""
+    """Sorts out what the network gave. `classes` are those of Cityscapes for its pixels, and `earth` is the ground
+    as the real drive measured it."""
     from scipy import ndimage
 
     given = {name: rebuilt[name] for name in ("position", "turn", "size", "opacity", "colour", "kind", "affine")}
+    given["position"], given["size"] = given["position"].copy(), given["size"].astype(np.float32)
     street = Street(scene, None, [("", -1)], np.zeros((2, 4, 3), np.float32), np.zeros((HEIGHT, WIDTH), bool))
+    earth = replace(earth, low=earth.low - street.origin[:2], height=earth.height - street.origin[2])
     first, pixels = street.camera(0), _pixels()
     rays = scene.camera.rays(pixels)
     bonnet = (given["kind"] == _BONNET).sum(0) >= 3
@@ -700,16 +883,25 @@ def build(
     ids: dict[tuple[str, int], int] = {("", -1): 0}
     affine = given["affine"][0].astype(float)
     turned = quaternion(first[None, :3, :3])
-    clouds, distances, trusts, loose, ground, people, owners = [], [], [], [], [], [], []
+    clouds, distances, trusts, kinds, doubt, read, people, owners = ([] for _ in range(8))
+    column, row = np.minimum(pixels.astype(int), (WIDTH - 1, HEIGHT - 1)).T
     for j, frame in enumerate(KEYS):
         pose, objects = street.camera(frame), street.objects(int(frame))
         opacity = given["opacity"][j].astype(np.float32)
         what, position = classes[j], given["position"][j]
         seen_from = (np.linalg.inv(first) @ pose)[:3, 3]
+        reach = np.linalg.norm(position - seen_from, axis=-1)
+        # The ground is where the LiDAR measured it. The network has it higher or lower by some decimetres.
+        flat = np.isin(what, _GROUND) & ~bonnet
+        further = earth.meets(pose[:3, 3], (rays @ pose[:3, :3].T)[flat.ravel()]) / reach[flat]
+        further = np.where((further > 0.5) & (further < 2), further, 1).astype(np.float32)
+        position[flat] = seen_from + (position[flat] - seen_from) * further[:, None]
+        given["size"][j][flat] *= further[:, None]
+        reach[flat] *= further
         torn = _torn(position - seen_from, what == _SKY) & ~np.isin(what, _THIN)
-        torn |= _pulled(np.linalg.norm(position - seen_from, axis=-1), what)
-        hidden = bonnet | (shade & np.isin(what, _GROUND))
-        reach = np.linalg.norm(position - seen_from, axis=-1).ravel()
+        opacity *= _airy(what, frames[frame][row, column].reshape(HIGH, WIDE, 3).astype(np.float32) / 255)
+        pulled = _pulled(reach, what).ravel()
+        hidden, reach = bonnet | (shade & np.isin(what, _GROUND)), reach.ravel()
         owner = _owners(objects, pose[:3, 3], rays @ pose[:3, :3].T, np.where(bonnet, 0, what).ravel(), reach)
         soft = np.array([o.kind in SHAPELESS for o in objects] + [False])[owner].reshape(HIGH, WIDE)
         shown = np.where(np.isin(what, _VEHICLES), np.where(soft, -1, owner.reshape(HIGH, WIDE)), -2)
@@ -745,14 +937,21 @@ def build(
         clouds.append(Cloud(thing, place, turn, flat("size", keep=keep), opacity.ravel()[keep], colour))
         distances.append(reach[keep])
         sure = np.ones(len(keep), np.float32) if clean is None else clean[keep].astype(np.float32)
-        trusts.append(np.where(_around(street, int(frame), place), 0.02 * sure, sure))
-        loose.append(np.isin(what, _MOVABLE))
-        ground.append(np.isin(what, _GROUND))
-    cloud, away, loose, trust = Cloud.join(clouds), *map(np.concatenate, (distances, loose, trusts))
-    key, ground = np.repeat(np.arange(len(KEYS)), [len(c) for c in clouds]), np.concatenate(ground)
+        # Next to road users the ground has their shadow, and their outlines are not exact.
+        close = ndimage.binary_dilation(np.isin(classes[j], _MOVABLE), iterations=8).ravel()[keep]
+        trusts.append(np.where(close | _around(street, int(frame), place), 0.02 * sure, sure))
+        kinds.append(what)
+        doubt.append(pulled[keep])
+        read.append(keep)
+    cloud, away, trust, kind = Cloud.join(clouds), *map(np.concatenate, (distances, trusts, kinds))
+    key = np.repeat(np.arange(len(KEYS)), [len(c) for c in clouds])
+    doubt, read = np.concatenate(doubt), np.concatenate(read)
+    ground, thin = np.isin(kind, _GROUND), np.isin(kind, _THIN)
+    signs, shown = _signs(street, classes, given["position"] @ first[:3, :3].T, bonnet, frames, earth)
     eyes = np.stack([(np.linalg.inv(first) @ street.camera(f))[:3, 3] for f in KEYS])
     reached = np.linalg.norm(given["position"] - eyes[:, None, None], axis=-1)
     reached[classes == _SKY] = np.inf
+    painted = (given["colour"].astype(np.float32) @ affine[:, :3].T.astype(np.float32) + affine[:, 3]).clip(0, 1)
 
     def glances(place: np.ndarray) -> Iterator[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
         """For every key frame: which of these places it has in view, in which pixels, and how far away."""
@@ -776,10 +975,10 @@ def build(
             through[which] |= reached[j, y, x] > 1.3 * far + 1
         return through
 
-    def passing(place: np.ndarray) -> np.ndarray:
-        """Whether more key frames look right through it than show something there. Pieces of whoever drove on are
-        like that, where the classes take them for something else."""
-        through, there = np.zeros((2, len(place)), np.uint8)
+    def told(place: np.ndarray, colour: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """How many key frames look right through it, how many show something there, and how many of these show it
+        in its colour."""
+        through, there, alike = np.zeros((3, len(place)), np.uint8)
         for j, which, y, x, far in glances(place):
             closest, furthest = (f(reached[j], 5)[y, x] for f in (ndimage.minimum_filter, ndimage.maximum_filter))
             road = ndimage.minimum_filter(np.isin(classes[j], _GROUND), 5)[
@@ -787,21 +986,51 @@ def build(
             ]  # it is flat, so its place is known
             clear = closest > np.where(road, 1.08 * far + 0.3, 1.25 * far + 1)
             through[which] += clear
-            there[which] += ~clear & (closest < 1.1 * far + 0.5) & (furthest > 0.9 * far - 0.5)
-        return (through > 1) & (through > there)
+            shown = ~clear & (closest < 1.1 * far + 0.5) & (furthest > 0.9 * far - 0.5)
+            there[which] += shown
+            off = np.full(len(which), np.inf)
+            for up, aside in np.ndindex(3, 3):
+                seen = painted[j, (y + up - 1).clip(0, HIGH - 1), (x + aside - 1).clip(0, WIDE - 1)]
+                np.minimum(off, np.abs(seen - colour[which]).max(1), out=off)
+            alike[which] += shown & (off < 0.1)
+        return through, there, alike
 
-    at = np.flatnonzero(loose)
+    def stands(place: np.ndarray, own: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """How many key frames show a sign, a lamp or a pole there, and whether one of them does from much closer
+        than its `own`."""
+        often, closer = np.zeros(len(place), np.uint8), np.zeros(len(place), bool)
+        step = np.linalg.norm(rays[WIDE * HIGH // 2 + 1] - rays[WIDE * HIGH // 2])
+        for j, which, y, x, far in glances(place):
+            other = ~np.isin(classes[j], _THIN) | bonnet
+            if not other.all():
+                off, (up, aside) = ndimage.distance_transform_edt(other, return_indices=True)
+                same = np.abs(reached[j, up[y, x], aside[y, x]] - far) < 0.1 * far + 0.5
+                often[which] += same & (off[y, x] * step * far < 0.4)
+                closer[which] |= same & (off[y, x] * step * far < 0.4) & (far < 0.75 * own[which])
+        return often, closer
+
+    at = np.flatnonzero(np.isin(kind, _MOVABLE))
     at = at[~_stands(cloud.place[at], key[at])]
     for j in np.unique(key[at]):  # what moves and has no label is only there for a moment
         cloud.thing[at[key[at] == j]] = ids.setdefault(("", int(j)), len(ids))
     at = np.flatnonzero((cloud.thing == 0) & ~ground)
-    left = np.ones(len(cloud), bool)
-    left[at[passing(cloud.place[at])]] = False
+    left, (through, there, alike) = ~shown[key, read // WIDE, read % WIDE], told(cloud.place[at], cloud.colour[at])
+    # Pieces of whoever drove on, which the classes take for something else, are only there for a moment, and what
+    # the network pulled towards people as well. Trunks and poles next to them stay: other frames show them too.
+    passing, pulled = (
+        (through > 1) & (through > there),
+        doubt[at] & ~((kind[at] == 8) & (alike >= 4) & (alike >= 2 * through)),
+    )
+    often, closer = stands(cloud.place[at], away[at])
+    left[at[np.where(thin[at], closer | ((passing | doubt[at]) & (often < 3)), passing | pulled)]] = False
     cloud, away, trust, ground = (v[left] for v in (cloud, away, trust, ground))
     street.bonnet = _enlarge(shade)
     for name, cloud_of in _vehicles(street, owners, frames).items():
         cloud_of.thing[:] = ids.setdefault((name, -1), len(ids))
         people.append(cloud_of)
+    for sign in signs:
+        sign.thing[:] = ids.setdefault(("", -2), len(ids))
+        people.append(sign)
     street.things = list(ids)
     path = np.stack([street.camera(f)[:3, 3] for f in range(0, FRAMES, 4)])
     start = path[0] - 7 * first[:3, 2] / np.linalg.norm(first[:3, 2])  # and some way behind, for a view from there
@@ -815,13 +1044,12 @@ def build(
     for cell, ring in ((0.09, (0, 9)), (0.18, (9, 26)), (0.36, (26, EDGE))):
         near = (off >= ring[0] - 6) & (off < ring[1] + 6)
         if near.any():
-            parts.append(pave(cloud[near], away[near], trust[near], path, cell, ring, gone))
+            parts.append(pave(cloud[near], away[near], trust[near], path, cell, ring, gone, earth.level))
             laid += len(parts[-1])
     street.cloud = Cloud.join(parts)
     street.laid = np.arange(len(street.cloud)) >= len(street.cloud) - laid
     turned = [rays @ street.camera(f)[:3, :3].T for f in KEYS]
-    x, y = np.minimum(pixels.astype(int), (WIDTH - 1, HEIGHT - 1)).T
-    seen = [frames[f][y, x] / 255 for f in KEYS]
+    seen = [frames[f][row, column] / 255 for f in KEYS]
     # Where the sky meets a roof its pixels show some of both, so they are left out.
     edge = [
         ndimage.binary_dilation(c == _SKY, iterations=3) & ndimage.binary_dilation(c != _SKY, iterations=3)
@@ -851,6 +1079,7 @@ def fit(
 
     rng = np.random.default_rng(seed)
     brief = [i for i, (_, key) in enumerate(street.things) if key >= 0]
+    signs = [i for i, (_, key) in enumerate(street.things) if key == -2]
     lens, ready = street.scene.camera, []
     for frame, picture in frames.items():
         weight, pose = (~street.bonnet).astype(np.float32), street.camera(frame)
@@ -859,7 +1088,7 @@ def fit(
         # Do not learn from what stands elsewhere in the picture: what is only there for a moment, between its key
         # frames, and vehicles that the video does not show where their labels are.
         after = int(np.searchsorted(KEYS, frame))
-        astray = street.beside(frame) + ([] if shown else brief)
+        astray = street.beside(frame) + signs + ([] if shown else brief)
         only = np.isin(street.cloud.thing, astray)
         if only.any():
             poses = away @ street.poses(frame, shown=shown or {after - 1, after})
@@ -871,8 +1100,8 @@ def fit(
         behind = (street.backdrop(pose, lens).clip(0, 1) * 255).round().astype(np.uint8)
         ready.append((away @ street.poses(frame, shown=shown), picture, weight, behind))
     order = np.arange(len(ready))
-    # Road users have their shape from their labels and their colours straight from the picture.
-    named, first = np.array([bool(name) for name, _ in street.things]), street.cloud
+    # Road users have their shape from their labels and their colours straight from the picture, and signs as well.
+    named, first = np.array([bool(name) or key == -2 for name, key in street.things]), street.cloud
     left_of_first = np.arange(len(first))
     learner = _core.Fit(*street.cloud.arrays(), street.laid | named[street.cloud.thing])
 
@@ -882,7 +1111,8 @@ def fit(
         most = np.zeros(len(street.cloud), np.float32)
         for poses, *_ in ready:
             np.maximum(most, learner.parts(lens, poses, BLUR), out=most)
-        whole = np.array([bool(name) and key < 0 for name, key in street.things])[street.cloud.thing]
+        whole = np.array([key == -2 or (bool(name) and key < 0) for name, key in street.things])
+        whole = whole[street.cloud.thing]
         left = street.laid | whole | (most > least)
         learner.keep(left)
         nonlocal left_of_first
@@ -972,6 +1202,7 @@ def details(
     apart = ndimage.distance_transform_edt(~bonnet) if bonnet.any() else np.full(bonnet.shape, np.inf)
     left, steps = np.empty((len(KEYS), HEIGHT, WIDTH, 3), np.float16), []
     users, dark = np.array([bool(name) for name, _ in packed.things]), np.zeros((2, 4, 3), np.float32)
+    signs = [i for i, (_, key) in enumerate(packed.things) if key == -2]
     for j, frame in enumerate(KEYS):
         picture, away = packed.draw(int(frame), far=True, shown={j})
         left[j] = frames[frame] / 255 - picture
@@ -982,7 +1213,7 @@ def details(
         only_here = edge & ~flat
         if classes is not None:
             marks = np.zeros((len(users), 3), np.float32)
-            marks[users, 0], marks[street.beside(int(frame)), 1] = 1, 1
+            marks[users, 0], marks[street.beside(int(frame)) + signs, 1] = 1, 1
             marked = replace(packed, cloud=replace(packed.cloud, colour=marks[packed.cloud.thing]), around=dark)
             user, beside, _ = np.moveaxis(marked.draw(int(frame), shown={j}) > 0.5, 2, 0)
             other = beside | (_enlarge(np.isin(classes[j], _MOVABLE)) != user)

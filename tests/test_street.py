@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from test_judge import LENS, Road
 
-from worldgauge import _core, street
+from worldgauge import _core, lidar, street
 from worldgauge.scene import HEIGHT, WIDTH, Lens, Object
 
 WEB = Path(__file__).parents[1] / "web"
@@ -77,8 +77,9 @@ def built():
     seen = [drive.paint(f, pixels) for f in street.KEYS]
     shape, count = (len(seen), street.HIGH, street.WIDE), len(pixels)
     first, rays = np.linalg.inv(drive.camera_pose(0)), drive.camera.rays(pixels)
-    # The network takes the car to be further away than it is, and does not notice that somebody is there.
-    wrong = {13: 1.06, 11: 2.0}
+    # The network takes the car to be further away than it is and the road to be closer, and does not notice that
+    # somebody is there.
+    wrong = {13: 1.06, 11: 2.0, 0: 0.93}
     seen = [(away * np.select([what == k for k in wrong], wrong.values(), 1), c, what) for away, c, what in seen]
     # At first it sees something in the air that is not there.
     x, y = ((pixels - (WIDTH / 2 - 120, HEIGHT / 2 - 60)) / (30, 20)).T
@@ -97,7 +98,8 @@ def built():
     }
     classes = np.stack([what for _, _, what in seen]).reshape(shape).astype(np.uint8)
     assert count == street.WIDE * street.HIGH
-    yield street.build(drive, network, classes, frames), frames
+    earth = lidar.Ground(np.array([40.0, -20]), np.full((640, 560), 7.0), np.zeros((640, 560), np.float32))
+    yield street.build(drive, network, classes, frames, earth), frames
     street.KEYS = before
 
 
@@ -133,6 +135,79 @@ def test_what_is_seen_between_people_is_not_as_close_as_they_are():
     pulled = street._pulled(away, what)
     assert pulled[12:44, 36:50].all() and pulled[12:44, 24:30].all()
     assert not pulled[45:].any() and not pulled[:, :10].any() and not pulled[what == 11].any()
+
+
+def test_the_borders_between_classes_are_where_the_picture_changes():
+    rng, true = np.random.default_rng(4), np.full((90, 120), 10)
+    true[60:], true[20:70, 40:44], true[30:60, 70:100] = 0, 5, 2
+    colours = {10: (0.6, 0.7, 0.9), 0: (0.4, 0.4, 0.4), 5: (0.1, 0.1, 0.1), 2: (0.7, 0.4, 0.3)}
+    picture = np.stack(
+        [np.select([true == k for k in colours], [c[i] for c in colours.values()]) for i in range(3)], 2
+    )
+    picture = (picture + rng.normal(size=picture.shape) * 0.02).astype(np.float32)
+    given = true.copy()
+    for k in (1, 2, 3):  # the pole and the wall begin too far to the left
+        given[:, :-k] = np.where(np.isin(true[:, k:], (2, 5)), true[:, k:], given[:, :-k])
+    off = given != true
+    assert off.sum() > 200 and (street._outlined(given, picture) != true).sum() < 0.12 * off.sum()
+
+
+def test_the_sky_between_twigs_is_not_a_part_of_the_tree():
+    what, picture = np.full((60, 80), 10), np.full((60, 80, 3), 0.8) + np.linspace(0, 0.1, 80)[:, None]
+    what[10:50, 20:60], what[50:] = 8, 0
+    picture[10:50, 20:60:5] = picture[50:] = 0.2
+    share = street._airy(what, picture)
+    assert (share[10:50, 20:60:5] == 1).all() and (share[50:] == 1).all()
+    assert (share[12:48, 22:58:5] == 0).all()
+    assert (street._airy(np.full((60, 80), 8), picture) == 1).all()  # without any sky there is none between them
+
+
+class Signed(Drive):
+    """The same road with a striped board on a post. The network has it a little off, each time another way."""
+
+    def paint(self, frame: int, pixels: np.ndarray, **_) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        away, colour, what = super().paint(frame, pixels)
+        pose = self.camera_pose(frame)
+        rays, eye = self.camera.rays(pixels) @ pose[:3, :3].T, pose[:3, 3]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            to = np.where(rays[:, 0] > 0, (110 - eye[0]) / rays[:, 0], np.inf)
+            _, y, z = (eye + rays * np.where(np.isfinite(to), to, 0)[:, None]).T
+        board = (np.abs(y - 46.5) < 0.4) & (np.abs(z - 9) < 0.4) & (to < away)
+        post = (np.abs(y - 46.5) < 0.04) & (z > 7) & (z < 8.6) & (to < away)
+        colour[board] = np.where((y * 5 % 1 < 0.5)[board, None], (0.9, 0.9, 0.9), (0.7, 0.05, 0.05))
+        colour[post], what[board], what[post] = 0.12, 7, 5
+        away = np.where(board | post, to, away)
+        return away, colour, what
+
+
+def test_a_sign_is_as_the_sharpest_frame_shows_it_and_stands_on_a_post(monkeypatch):
+    from scipy import ndimage
+
+    monkeypatch.setattr(street, "KEYS", np.array([0, 40, 80]))
+    drive, pixels, frames, seen = Signed(), street._pixels(), {}, []
+    x, y = np.meshgrid(np.arange(WIDTH) + 0.5, np.arange(HEIGHT) + 0.5)
+    for f, off, blur in ((0, 1.03, 2), (40, 1.0, 0.1), (80, 0.96, 4)):
+        picture = drive.paint(f, np.c_[x.ravel(), y.ravel()])[1].reshape(HEIGHT, WIDTH, 3)
+        frames[f] = (ndimage.gaussian_filter(picture, (blur, blur, 0)) * 255).round().astype(np.uint8)
+        away, _, what = drive.paint(f, pixels)
+        pose = drive.camera_pose(f)
+        rays = drive.camera.rays(pixels) @ pose[:3, :3].T
+        away = np.where(np.isin(what, (5, 7)), off, 1) * away
+        seen.append((pose[:3, 3] - drive.camera_pose(0)[:3, 3] + rays * away[:, None], what))
+    shape = (3, street.HIGH, street.WIDE)
+    position, classes = np.stack([p for p, _ in seen]).reshape(*shape, 3), np.stack([w for _, w in seen])
+    classes, earth = classes.reshape(shape), lidar.Ground(np.array([-20.0, -20]), np.full((200, 200), -1.5), None)
+    world = street.Street(drive, None, [("", -1)], np.zeros((2, 4, 3)), np.zeros((HEIGHT, WIDTH), bool))
+    signs, taken = street._signs(world, classes, position, np.zeros(shape[1:], bool), frames, earth)
+    board, post = signs
+    np.testing.assert_allclose(np.median(board.place, 0), [10, -3.5, 0.5], atol=0.05)
+    assert np.ptp(board.place[:, 0]) < 0.15 and np.ptp(board.place[:, 1]) == pytest.approx(0.8, abs=0.08)
+    white, red = (np.abs(board.colour - c).max(1) < 0.12 for c in ((0.9, 0.9, 0.9), (0.7, 0.05, 0.05)))
+    assert white.mean() > 0.3 and red.mean() > 0.3
+    ends = post.place[:, 2].min(), post.place[:, 2].max()
+    assert ends[0] == pytest.approx(-1.5) and ends[1] == pytest.approx(0.12, abs=0.06)
+    assert np.abs(post.place[:, 1] + 3.5).max() < 0.1 and np.abs(post.colour - 0.12).max() < 0.05
+    assert taken[classes == 7].all() and taken[classes == 5].mean() > 0.95 and not taken[classes < 5].any()
 
 
 def test_a_car_that_the_video_shows_elsewhere_is_neither_learned_from_nor_painted_over(built):

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from worldgauge.lidar import Sweep, beams, nearest
+from worldgauge.lidar import Ground, Sweep, beams, nearest
 from worldgauge.scene import Object
 
 SENSOR = np.array([1.0, 2.0, 2.0])
@@ -50,3 +50,38 @@ def test_nothing_is_said_of_what_no_beam_went_to():
 def test_the_closest_sweep():
     assert [nearest(f, 120) for f in (0, 1, 2, 5, 119, 120)] == [0, 0, 3, 6, 120, 120]
     assert nearest(241, 241) == 240
+
+
+def _hill() -> np.ndarray:
+    """Points on a road that climbs by one metre in twenty, on a pavement twelve centimetres above it, on a hedge
+    and a car, on a roof, and some that lie too deep by mistake."""
+    x, y = (g.ravel() for g in np.meshgrid(np.arange(0, 40, 0.1), np.arange(-15, 15, 0.1)))
+    up = np.where(y > 3, 0.12, 0.0)
+    up[(y > 5) & (y < 6)] = 1.1
+    up[(np.abs(x - 20) < 2.2) & (np.abs(y + 2) < 1)] = 0.7
+    up[y < -10] = 6
+    up[::997] -= 0.8
+    return np.stack([x, y, x / 20 + up], 1)
+
+
+def test_the_ground_goes_on_under_what_stands_on_it():
+    way = np.stack([np.arange(5, 35.0), np.zeros(30), np.arange(5, 35) / 20 + 1.5], 1)
+    ground = Ground.under(_hill(), way)
+    x, y = (g.ravel() for g in np.meshgrid(np.arange(3, 37, 0.5), np.arange(-12, 13, 0.5)))
+    off = ground.level(np.stack([x, y], 1)) - x / 20
+    kerb = np.abs(y - 3) < 0.6
+    assert np.abs(off[(y < 3) & (y > -10) & ~kerb]).max() < 0.04  # under the car as well
+    assert np.abs(off[(y > 3) & (y < 6) & ~kerb] - 0.12).max() < 0.11  # under the hedge
+    assert np.abs(off).max() < 0.3  # behind it and under the house, where one does not get to
+    assert ((off[kerb] > -0.03) & (off[kerb] < 0.15)).all()
+
+
+def test_a_ray_ends_where_the_ground_was_measured():
+    way = np.stack([np.arange(5, 35.0), np.zeros(30), np.arange(5, 35) / 20 + 1.5], 1)
+    ground, eye = Ground.under(_hill(), way), np.array([4.0, 0, 1.7])
+    ends = np.array([[12, 1, 0.6], [30, -2, 1.5], [12, 4, 0.72], [30, -13, 1.5], [70, 0, 3.4], [20, 0, 9]])
+    rays = ends - eye
+    long = np.linalg.norm(rays, axis=1)
+    found = ground.meets(eye, rays / long[:, None])
+    np.testing.assert_allclose(found[:3], long[:3], rtol=0.02)
+    assert np.isinf(found[3:]).all()  # beneath the house and beyond the last point nothing was measured

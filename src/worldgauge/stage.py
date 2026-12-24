@@ -24,12 +24,6 @@ _POINT = np.dtype([("place", "<u2", 3), ("object", "u1"), ("bright", "u1")])
 _HIGH = 240  # pixels, of each picture in the row that shows a road user in every weather
 
 
-def _sweeps(scene: Scene, every: int) -> list[lidar.Sweep]:
-    start = FRAMES * scene.chunk
-    first = -(-start // lidar.EVERY) * lidar.EVERY
-    return list(lidar.sweeps(scene.clip, range(first, start + FRAMES, every)))
-
-
 def _cloud(scene: Scene, ids: list[str], sweeps: Sequence[lidar.Sweep]) -> tuple[np.ndarray, dict, dict]:
     """What the LiDAR measured on each object, and how freely it could see it."""
     own, free = {i: [] for i in range(1, len(ids) + 1)}, {}
@@ -202,13 +196,13 @@ def write(
             asked.setdefault(row["object"], {})[row["weather"]] = kept
     weathers = sorted(video.weather for video in videos)
     with ThreadPoolExecutor(3) as pool:  # the points come over the network while the videos are made
-        measured = pool.submit(_sweeps, scene, every)
+        measured = pool.submit(lidar.along, scene, every)
         list(pool.map(lambda v: _smaller(videos[v], out / f"{v.weather}.mp4"), videos))
         sweeps = measured.result()
     moments = _moments(scene, [videos[v] for v in sorted(videos, key=lambda v: v.weather)], asked, ids, out)
     cloud, points, free = _cloud(scene, ids, sweeps)
     cloud.tofile(out / "points.bin")
-    plan = chart.write(scene, store, [chart.still(sweep, scene) for sweep in sweeps], out)
+    plan = chart.write(scene, store, [lidar.still(sweep, scene) for sweep in sweeps], out)
     objects = [
         {
             "id": key,

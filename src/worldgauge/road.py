@@ -132,9 +132,7 @@ def heights(street: Street, low: np.ndarray, shape: tuple[int, int]) -> np.ndarr
     count = np.bincount(index, minlength=shape[0] * shape[1]).reshape(shape)
     total = np.bincount(index, place[:, 2], shape[0] * shape[1]).reshape(shape)
     nearest = ndimage.distance_transform_edt(count == 0, return_distances=False, return_indices=True)
-    level = (total / np.maximum(count, 1))[tuple(nearest)]
-    # What stands on the ground, a hedge or the foot of a tree, lifts it here and there, but not over metres.
-    return ndimage.gaussian_filter(ndimage.grey_opening(level, 9, mode="nearest"), 1.2, mode="nearest")
+    return ndimage.gaussian_filter((total / np.maximum(count, 1))[tuple(nearest)], 0.5, mode="nearest")
 
 
 def behind(things: Iterable[Object], eye: np.ndarray, rays: np.ndarray, long: np.ndarray) -> np.ndarray:
@@ -273,7 +271,8 @@ def dim(plan: Plan, looks: list[Look], colours: list[np.ndarray]) -> np.ndarray:
 
 def goes_on(plan: Plan, street: Street, colour: np.ndarray, known: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The road behind the start as it began: every spot has the colour that is usual so far aside, and broken
-    lines are mirrored. Gives that colour for every square, and which of them are behind the start."""
+    lines are mirrored. Gives that colour for every square, and how much of it to take: all behind the start, and
+    less and less over the first metres that the car filmed."""
     from scipy import ndimage
 
     pose = street.camera(0)
@@ -287,7 +286,7 @@ def goes_on(plan: Plan, street: Street, colour: np.ndarray, known: np.ndarray) -
     begins = seen & (rows < first + BEGINS / plan.cell)
     enough = begins.sum(0) > 0.3 * BEGINS / plan.cell
     if not enough.any():
-        return colour, np.zeros_like(known)
+        return colour, np.zeros(known.shape, np.float32)
     first = np.interp(d, d[enough], first[enough]).astype(int)
     strip = np.stack([ndimage.map_coordinates(colour[..., k], at, np.float32, order=1) for k in range(3)], 2)
     usual = np.nanmedian(np.where(begins[..., None], strip, np.nan)[:, enough], 0)
@@ -314,7 +313,7 @@ def goes_on(plan: Plan, street: Street, colour: np.ndarray, known: np.ndarray) -
     # The light may change along the way: how far the road is from what is usual where it begins is carried on.
     off = colour - usual
     tells = 1.0 * (known & asked & (after < BEGINS) & (np.abs(off).max(2) < 0.06))[..., None]
-    return usual + spread(off * tells, tells), asked & (after < 0.2)
+    return usual + spread(off * tells, tells), asked * ((1.7 - after) / 1.5).clip(0, 1).astype(np.float32)
 
 
 def lay(street: Street, views: Iterable[View]) -> Road:
@@ -331,10 +330,10 @@ def lay(street: Street, views: Iterable[View]) -> Road:
     shape = (plan.tall, plan.wide)
     known = sure.reshape(shape) > 0
     colour = total.reshape(*shape, 3) / np.maximum(sure, 1e-20).reshape(*shape, 1)
-    begun, unseen = goes_on(plan, street, colour, known)
+    begun, share = goes_on(plan, street, colour, known)
     colour = spread(colour * known[..., None], 1.0 * known[..., None])
-    colour[unseen & ~known] = begun[unseen & ~known]
-    known |= unseen
+    colour += (begun - colour) * share[..., None]
+    known |= share == 1
     holes, count = ndimage.label(~known)
     small = np.bincount(holes.ravel(), minlength=count + 1) * plan.cell**2 < HOLE
     small[np.unique(np.concatenate([holes[0], holes[-1], holes[:, 0], holes[:, -1]]))] = small[0] = False

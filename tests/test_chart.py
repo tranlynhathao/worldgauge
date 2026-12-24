@@ -13,7 +13,7 @@ from test_judge import Road
 from test_viewer import said
 
 from worldgauge import chart
-from worldgauge.lidar import Sweep
+from worldgauge.lidar import Sweep, still
 
 READ = """
 import { readFileSync } from 'node:fs';
@@ -97,7 +97,7 @@ def test_what_moves_or_belongs_to_the_car_is_left_out():
     scene = Road({"car": ("Automobile", 12, 3)})
     scene.chunk = 1
     places = np.array([[12, 3, 0.8], [12, 3, 4.0], [12, 6, 0.8], [0.5, 0.4, 0.3], [30, -8, 2.0]])
-    kept = chart.still(Sweep(121, np.array([0, 0, 2.0]), places, np.full(5, 0.3)), scene)
+    kept = still(Sweep(121, np.array([0, 0, 2.0]), places, np.full(5, 0.3)), scene)
     np.testing.assert_allclose(kept[:, :3], places[[1, 2, 4]])
     np.testing.assert_allclose(kept[:, 4], np.linalg.norm(places[[1, 2, 4]] - [0, 0, 2], axis=1))
 
