@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       streets: { description: 'Which ones, such as ["avenue-Sunny", "crowd-Night"]', required: true }
-      from: { description: Seen from where, required: true, default: '["behind", "around"]' }
+      from: { description: Seen from where, required: true, default: '["inside", "behind"]' }
       rest: { description: 'Lists of streets to go on with afterwards, such as [["crowd-Snowy"]]', required: true, default: '[]' }
 
 permissions: { contents: read }
@@ -32,14 +32,63 @@ jobs:
       matrix:
         street: ${{ fromJSON(inputs.streets) }}
         from: ${{ fromJSON(inputs.from) }}
-        part: [0, 1, 2, 3, 4, 5, 6]
-    env: { STREET: "${{ matrix.street }}", FROM: "${{ matrix.from }}" }
+        part: [0, 1, 2, 3]
+    env: { STREET: "${{ matrix.street }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - run: curl -sSfL --retry 5 -o finer.pth "$FINER" && echo "$FINER_SHA256  finer.pth" | sha256sum -c
-      - run: curl -sSfL --retry 5 -o harmonizer.pt "$HARMONIZER" && echo "$HARMONIZER_SHA256  harmonizer.pt" | sha256sum -c
-      - run: gh release download views --pattern "$STREET.$FROM.tar" && mkdir views && tar -xf "$STREET.$FROM.tar" -C views
-      - run: uv run rebuild/repair.py --weights harmonizer.pt --finer finer.pth --views views --part ${{ matrix.part }}/7 --out pictures
+      - if: matrix.from == 'inside'
+        run: |
+          uv sync --locked --no-dev
+          jq -r --arg name "${STREET%-*}" '.[] | select(.name == $name) | "--sample measurements/\(.set)/sample.csv.gz --clip \(.clip) --chunk \(.chunk)"' web/streets.json |
+            xargs uv run --no-sync worldgauge frames --weather "${STREET##*-}" --out views
+      - if: matrix.from == 'behind'
+        run: |
+          gh release download views --pattern "$STREET.tar" --pattern poses.json && mkdir views && tar -xf "$STREET.tar" -C views
+          jq --arg name "${STREET%-*}" '.[$name]' poses.json > views/stood.json
+          curl -sSfL --retry 5 -o harmonizer.pt "$HARMONIZER" && echo "$HARMONIZER_SHA256  harmonizer.pt" | sha256sum -c
+          echo "REPAIR=--weights harmonizer.pt" >> "$GITHUB_ENV"
+      - run: uv run rebuild/repair.py $REPAIR --finer finer.pth --views views --part ${{ matrix.part }}/4 --out pictures
+      - run: cp views/stood.json pictures
       - uses: actions/upload-artifact@v7
-        with: { name: "film-${{ matrix.street }}-${{ matrix.from }}-${{ matrix.part }}", path: pictures/large, retention-days: 30 }
+        with: { name: "film-${{ matrix.street }}-${{ matrix.from }}-${{ matrix.part }}", path: pictures, retention-days: 30 }
+
+  keep:
+    needs: picture
+    if: ${{ !cancelled() }}   # one street that failed does not hold up the others
+    name: Keep ${{ matrix.street }} from ${{ matrix.from }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: write }
+    strategy:
+      fail-fast: false
+      matrix:
+        street: ${{ fromJSON(inputs.streets) }}
+        from: ${{ fromJSON(inputs.from) }}
+    env: { FILM: "${{ matrix.street }}.${{ matrix.from }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v7
+        with: { pattern: "film-${{ matrix.street }}-${{ matrix.from }}-*", path: pictures, merge-multiple: true }
+      - run: uv run rebuild/film.py pictures/large pictures/stood.json "$FILM"
+      - run: gh release upload streets "$FILM" --clobber
+
+  road:
+    needs: keep
+    if: ${{ !cancelled() }}
+    permissions: { contents: write, actions: write }
+    uses: ./.github/workflows/road.yml
+    with: { streets: "${{ inputs.streets }}" }
+
+  # One list after the other, so that machines are left for everything else that needs one.
+  rest:
+    needs: road
+    if: ${{ !cancelled() && inputs.rest != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: write }
+    env: { FROM: "${{ inputs.from }}", REST: "${{ inputs.rest }}" }
+    steps:
+      - run: gh workflow run film.yml -f from="$FROM" -f streets="$(jq -c '.[0]' <<< "$REST")" -f rest="$(jq -c '.[1:]' <<< "$REST")"
