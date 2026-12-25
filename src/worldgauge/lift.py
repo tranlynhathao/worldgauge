@@ -25,7 +25,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from worldgauge import posts
+from worldgauge import parallax, posts
 from worldgauge.lidar import Ground
 from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Scene
 from worldgauge.street import spread
@@ -403,6 +403,7 @@ class Steady:
 
     scale: np.ndarray  # for every frame and each of `STEPS`: what to add to the logarithm of a distance
     missed: float = 0.0  # the share of the road that lies somewhere else even so
+    tables: np.ndarray | None = None  # for every frame what the drive says of trees and buildings (`parallax.py`)
     shift: np.ndarray | None = None  # to add to the logarithm of the distance of what stands, in small pictures
     # Beside things that are closer: how far away it is, how much that counts, and whether a tree there is a wood.
     beside: np.ndarray | None = None
@@ -557,6 +558,14 @@ def _single(
     return thing, found
 
 
+def _said(given: Given, frame: int, steady: Steady, ring: Ring, what: np.ndarray) -> np.ndarray:
+    """The logarithm of how far away the network says everything is, as the road ahead corrects it."""
+    far = ring.of(given.far(frame)) - _along(ring)
+    far += np.interp(far, STEPS, steady.scale[frame]).astype(np.float32)
+    _inwards(far, what, 1 / ring.part)
+    return far
+
+
 def _whole(
     far: np.ndarray,
     true: np.ndarray,
@@ -619,7 +628,7 @@ def _whole(
 
 
 def _missed(off: np.ndarray, measured: np.ndarray) -> np.ndarray:
-    """How far the network is off in thick fog: for whatever stands as much as for the road at its foot."""
+    """How far the network is off in thick fog: for everything as much as for the road below it."""
     foot = measured.copy()
     foot[1:] &= ~measured[:-1]
     if not foot.any():
@@ -664,13 +673,14 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     """How far away everything in one frame is: the ground where it was measured, cars, people and posts each as
     one thing, and the sky as far as what is below it, so that it moves along and is torn nowhere."""
     ring, what, whose, colour = _parts(given, frame, part)
-    far, px = ring.of(given.far(frame)) - _along(ring), 1 / part
-    far += np.interp(far, STEPS, steady.scale[frame]).astype(np.float32)
-    _inwards(far, what, px)
+    far, px = _said(given, frame, steady, ring, what), 1 / part
     true = _road(ring, given.earth, what, far)
     measured = (what == GROUND) & np.isfinite(true)
+    stands = np.isin(what, STANDING if steady.thick else (TREE, BUILT))
+    if steady.tables is not None:
+        far[stands] += parallax.told(steady.tables[frame], far, stands)
     if steady.thick:
-        far += _missed(true - far, measured)
+        far = np.where(stands, far, far + _missed(true - far, measured))
     elif measured.any():  # where it was not measured the ground goes on from where it was
         off = spread(np.where(measured, true - far, 0)[..., None], 1.0 * measured[..., None])[..., 0]
         far += np.where(what == GROUND, off, 0).astype(np.float32)
@@ -815,6 +825,41 @@ def smoothed(x: np.ndarray, y: np.ndarray, reach: float = 7) -> np.ndarray:
             w = (1 - (np.abs(u) / reach) ** 3) ** 3 / (1 + ((v - basis @ fit) / 0.03) ** 2)
         out[i] = fit[0]
     return out
+
+
+class Glance(NamedTuple):
+    """One frame as a small picture, before it is known how far away everything is."""
+
+    far: np.ndarray  # what the network says
+    off: np.ndarray  # how much further away the ground was measured, or not a number
+    stands: np.ndarray  # trees and buildings
+    light: np.ndarray  # its logarithm, or not a number for the sky and for what may move by itself
+
+
+def _glance(given: Given, frame: int, steady: Steady) -> Glance:
+    ring, what, _, _ = _parts(given, frame, COARSE)
+    far = _said(given, frame, steady, ring, what)
+    true = _road(ring, given.earth, what, far)
+    off = np.where((what == GROUND) & ring.shown & np.isfinite(true), true - far, np.nan)
+    (high, wide), twice = far.shape, Ring(given.scene, frame, COARSE // 2)
+    light = twice.of(given.picture(frame) @ np.array([0.3, 0.59, 0.11], np.float32))[: 2 * high]
+    light = np.pad(light, ((0, 2 * high - len(light)), (0, 0)), mode="edge")
+    light = _log(light.reshape(high, 2, wide, 2).mean((1, 3)))
+    stands = np.isin(what, (TREE, BUILT)) & ring.shown
+    return Glance(far, off, stands, np.where(stands | (what == GROUND) & ring.shown, light, np.nan))
+
+
+def _passed(given: Given, small: Sequence[Glance], long: np.ndarray, frame: int) -> tuple[np.ndarray, np.ndarray]:
+    """The votes of one frame on how far away trees and buildings are, by what the frames before and after show."""
+    here, ring, others = small[frame], Ring(given.scene, frame, COARSE), parallax.driven(long, frame)
+    fits = np.zeros((len(parallax.MORE) + 1, *here.far.shape), np.float32)
+    for other in others:
+        there, light = Ring(given.scene, other, COARSE), small[other].light
+        for fit, more in zip(fits, (*parallax.MORE, 9), strict=True):  # at last as good as endlessly far away
+            x, y, _ = seen(there, ring.eye + ring.rays * np.exp(here.far + np.float32(more))[..., None])
+            inside = (x > 1) & (x < light.shape[1] - 1) & (y > 1) & (y < len(light) - 1)
+            fit += parallax.alike(here.light, np.where(inside, _sample(light, x, y), np.nan)) / len(others)
+    return parallax.votes(here.far, fits, here.stands, here.off)
 
 
 def _agreed(looks: Sequence[Look], frame: int, others: Iterable[int] = (-6, -4, -2, 2, 4, 6)) -> np.ndarray:
@@ -1033,12 +1078,28 @@ def _do(item: object) -> object:
     return _doing(item)
 
 
+def _tables(given: Given, steady: Steady, parts: int) -> np.ndarray:
+    """For every frame what has to be added to the distances of trees and buildings. The frames around it vote too,
+    so that this changes slowly."""
+    frames = range(FRAMES)
+    way = np.stack([given.scene.camera_pose(f)[:2, 3] for f in frames])
+    long = np.r_[0, np.cumsum(np.linalg.norm(np.diff(way, axis=0), axis=1))]
+    small = list(_each(lambda f: _glance(given, f, steady), frames, parts))
+    votes = zip(*_each(lambda f: _passed(given, small, long, f), frames, parts), strict=True)
+    votes, out = [np.stack(v) for v in votes], []
+    for f in frames:
+        near = (1 - np.abs(np.arange(FRAMES) - f) / 7).clip(0, 1).astype(np.float32)
+        out.append(parallax.settled(*(np.tensordot(near / near.sum(), v, 1) for v in votes)))
+    return np.stack(out)
+
+
 def steadied(given: Given, parts: int = 1) -> tuple[Steady, list[Look]]:
     """First every frame by itself, in small pictures, and then all together."""
     given.look_for_posts(parts)
     frames = range(FRAMES)
     offsets, missed = zip(*_each(lambda f: _offsets(given, f), frames, parts), strict=True)
     steady = Steady(scales(np.stack(offsets)), float(np.nanmedian(missed)))
+    steady.tables = _tables(given, steady, parts)
     looks = list(_each(lambda f: look(given, f, steady, COARSE), frames, parts))
     still = [set() for _ in frames]
     for way in _followed(looks):
