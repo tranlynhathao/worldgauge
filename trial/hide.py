@@ -93,9 +93,9 @@ def measured(f):
         strange = np.maximum(tint - usual[1], usual[0] - tint).max(-1)
         row = {"scene": name, "frame": f, "way": which, "strange": (strange > 0.05).mean(), "most": np.quantile(strange, 0.99)}
         # How sharply what the bounds take away changes over eight pixels: an edge that nobody painted.
-        less = (np.log(real.picture.astype(np.float32) + 8) - unbound) * gap[..., None]
+        taken = (np.log(real.picture.astype(np.float32) + 8) - unbound) * gap[..., None]
         for axis in (0, 1):
-            step = np.abs(np.roll(less, -8, axis) - less).max(-1)[gap & np.roll(gap, -8, axis)]
+            step = np.abs(np.roll(taken, -8, axis) - taken).max(-1)[gap & np.roll(gap, -8, axis)]
             row[f"edge{axis}"] = np.quantile(step, 0.999)
         shown = [real.picture]
         for hide, here, one in hidden:
