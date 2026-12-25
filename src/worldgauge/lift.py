@@ -1792,6 +1792,7 @@ class Painter:
 
     SIZE = 512
     RIM = 6  # pixels around a gap that may still show some of what was there: they are painted too
+    WIDE = 9  # half the width in pixels of the gaps that are worth it: into others the light flows from around
 
     def __init__(self, path: Path):
         import onnxruntime
@@ -1803,21 +1804,24 @@ class Painter:
         from scipy import ndimage
 
         picture, painted = picture.copy(), np.zeros_like(gap)
-        gap = ndimage.distance_transform_edt(~gap) <= self.RIM
-        parts, _ = ndimage.label(ndimage.binary_dilation(gap[::4, ::4], iterations=6))
+        deep = ndimage.distance_transform_edt(np.pad(gap, 1))[1:-1, 1:-1] >= self.WIDE
+        if not deep.any():
+            return picture, painted
+        # Narrow gaps are only hidden from the network: painted, each would leave its outline on what is known.
+        wide = gap & (ndimage.distance_transform_edt(~deep) < 1.5 * self.WIDE)
+        wide, gap = (ndimage.distance_transform_edt(~v) <= self.RIM for v in (wide, gap))
+        parts, _ = ndimage.label(ndimage.binary_dilation(wide[::4, ::4], iterations=6))
         for number, box in enumerate(ndimage.find_objects(parts), 1):
             mine = (parts[box] == number).repeat(4, 0).repeat(4, 1)
             top, left = (b.start * 4 for b in box)
             here = np.s_[top : top + mine.shape[0], left : left + mine.shape[1]]
-            mine = mine[: gap[here].shape[0], : gap[here].shape[1]] & gap[here]
-            if ndimage.distance_transform_edt(np.pad(mine, 1)).max() < 9 + self.RIM:
-                continue
-            high, wide = mine.shape
-            side = int(np.clip(1.6 * max(high, wide), self.SIZE, min(gap.shape)))
-            steps = 1 if wide < side else int(np.ceil(wide / (0.6 * side)))
+            mine = mine[: gap[here].shape[0], : gap[here].shape[1]] & wide[here]
+            high, across = mine.shape
+            side = int(np.clip(1.6 * max(high, across), self.SIZE, min(gap.shape)))
+            steps = 1 if across < side else int(np.ceil(across / (0.6 * side)))
             for k in range(steps):  # from left to right, each going on from the one before
                 y = int(np.clip(top + (high - side) / 2, 0, gap.shape[0] - side))
-                x = int(np.clip(left + wide * (k + 0.5) / steps - side / 2, 0, gap.shape[1] - side))
+                x = int(np.clip(left + across * (k + 0.5) / steps - side / 2, 0, gap.shape[1] - side))
                 square, whole = np.s_[y : y + side, x : x + side], np.zeros_like(gap)
                 whole[here] = mine
                 whole = whole[square] & gap[square]
