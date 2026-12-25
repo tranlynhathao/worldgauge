@@ -1039,7 +1039,8 @@ def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.n
     some = known & (wood | (kinds != TREE) & np.isin(view.what, (GROUND, BUILT)))
     if not some.any():
         return np.zeros((3, *far.shape), np.float16)
-    far = _going_on(far, kinds, view.far, view.what, clear[frame])
+    # All of a wood goes by the others, and so it need not go on from what this frame shows.
+    far = np.where(wood, far, _going_on(far, kinds, view.far, view.what, clear[frame]))
     reach, share = REACH / view.ring.part, np.zeros(far.shape, np.float32)
     things = np.where(np.isin(view.what, THINGS), view.far, np.inf)
     closest = ndimage.minimum_filter(things, 2 * round(reach) + 1)
