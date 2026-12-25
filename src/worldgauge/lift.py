@@ -25,6 +25,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from worldgauge import posts
 from worldgauge.lidar import Ground
 from worldgauge.scene import FRAMES, HEIGHT, WIDTH, Scene
 from worldgauge.street import spread
@@ -204,6 +205,8 @@ class Given:
     owners: np.ndarray  # and which thing it belongs to, or 0
     away: np.ndarray  # how far: the logarithm in steps of 0.002, from half a metre on; 0 where it is not known
     bonnet: np.ndarray  # the pixels that show the car that films, unless something else is in front of it
+    _posts: dict[int, tuple] = field(default_factory=dict, init=False, repr=False)
+    _all: dict[int, tuple] = field(default_factory=dict, init=False, repr=False)
 
     @classmethod
     def read(cls, folder: Path, scene: Scene, earth: Ground, lower: float | None = 0) -> Given:
@@ -273,6 +276,60 @@ class Given:
         above_ = whose[(edge - 4).clip(0), np.arange(whose.shape[1])]
         theirs = others[whose] & (whose == above_) & (rows < edge + 30)
         return self.bonnet & ~theirs.repeat(2, 0).repeat(2, 1)
+
+    def posts(self, frame: int, part: int) -> np.ndarray:
+        """Where a ring of that size shows posts that the network missed, or what is in front of them."""
+        ring, size = Ring(self.scene, frame, part), 2
+        pixels, shape = self._found(frame)
+        out = np.zeros(shape, bool)
+        out.flat[pixels] = True
+        if part > size:  # a thin one still shows in a small picture
+            out = out[: len(out) // 2 * 2, : out.shape[1] // 2 * 2]
+            out = out.reshape(len(out) // 2, 2, -1, 2).any((1, 3))
+            size *= 2
+        y, x = (((np.arange(n) + 0.5) * part / size).astype(int) for n in (len(ring.slope), len(ring.around)))
+        return out[y.clip(0, len(out) - 1)][:, x.clip(0, out.shape[1] - 1)]
+
+    def look_for_posts(self, parts: int = 1) -> None:
+        """In all frames, so that every process knows them."""
+        for do, known in ((self._seen, self._posts), (self._found, self._all)):
+            known.update(enumerate(_each(do, range(len(self.names)), parts)))
+
+    def _seen(self, frame: int) -> tuple[np.ndarray, tuple[int, int], list]:
+        """The posts found in one frame by itself, and its signs. They are looked for at half the size."""
+        if frame in self._posts:
+            return self._posts[frame]
+        names, colour = self._half(frame)
+        found = np.zeros(names.shape, bool)
+        if np.isin(names, posts.POSTS).any():
+            half, small = (Ring(self.scene, frame, k) for k in (2, 4))
+            true, down = np.full(small.rays.shape[:2], np.inf, np.float32), small.slope < -0.012
+            ways = small.rays[down]
+            true[down] = self.earth.meets(small.eye, ways.reshape(-1, 3)).reshape(ways.shape[:2])
+            y, x = (np.arange(n) // 2 for n in names.shape)
+            true = np.log(true)[y.clip(0, len(true) - 1)][:, x.clip(0, true.shape[1] - 1)]
+            found = posts.missed(names, colour, half.of(self.far(frame)) - _along(half), true)
+        self._posts[frame] = np.flatnonzero(found), names.shape, posts.signs(names, found)
+        return self._posts[frame]
+
+    def _found(self, frame: int) -> tuple[np.ndarray, tuple[int, int]]:
+        """All posts found in a frame, with the help of what the frames before and after show."""
+        if frame not in self._all:
+            pixels, shape, signs = self._seen(frame)
+            found = np.zeros(shape, bool)
+            found.flat[pixels] = True
+            if signs:
+                near = [f for f in range(frame - 10, frame + 11) if f != frame and 0 <= f < len(self.names)]
+                others = [(f - frame, self._seen(f)[2]) for f in near]
+                names, colour = self._half(frame)
+                found = posts.again(names, colour, found, others)
+            self._all[frame] = np.flatnonzero(found), shape
+        return self._all[frame]
+
+    def _half(self, frame: int) -> tuple[np.ndarray, np.ndarray]:
+        half = Ring(self.scene, frame, 2)
+        names = half.of(np.where(self.own(frame)[1::2, ::2], 255, self.names[frame]), 0)
+        return names, half.of(self.picture(frame).astype(np.float32))
 
     def far(self, frame: int) -> np.ndarray:
         """The logarithm of the distance, with the gaps closed."""
@@ -361,9 +418,10 @@ def _parts(given: Given, frame: int, part: int) -> tuple[Ring, np.ndarray, np.nd
     """The groups in one frame and whose they are. In a full picture the outlines lie where its edges are."""
     ring = Ring(given.scene, frame, part)
     what, whose = GROUPS[ring.of(given.names[frame], 0)], ring.of(given.owners[frame], 0).astype(np.int32)
-    car = ring.of(given.own(frame), 0)
+    car, post = ring.of(given.own(frame), 0), given.posts(frame, part)
+    post &= ~np.isin(what, (PERSON, VEHICLE))
     ring.shown &= ~car
-    what[car], whose[car] = GROUND, 0
+    what[post], what[car], whose[car] = THIN, GROUND, 0
     if part > 1:
         return ring, what, whose, None
     colour = ring.of(given.picture(frame).astype(np.float32))
@@ -372,6 +430,7 @@ def _parts(given: Given, frame: int, part: int) -> tuple[Ring, np.ndarray, np.nd
     wide = outlined(what, colour, 24)
     arms = (wide == THIN) & (what == SKY)
     what = outlined(np.where((np.isin(what, THINGS) | np.isin(wide, THINGS)) & ~arms, what, wide), colour, 8)
+    what[post & ~np.isin(what, (PERSON, VEHICLE))] = THIN  # it was found by its own edges
     what[car] = GROUND
     return ring, what, whose, colour
 
@@ -470,11 +529,11 @@ def _inwards(far: np.ndarray, what: np.ndarray, px: float) -> None:
 
 
 def _single(
-    what: np.ndarray, whose: np.ndarray, group: np.ndarray
+    what: np.ndarray, whose: np.ndarray, group: np.ndarray, post: np.ndarray
 ) -> tuple[np.ndarray, list[tuple[int, int, tuple[slice, slice]]]]:
     """Each car, person and post as one thing: a number for every pixel, and for every number its group and where
-    it is. Cars and people keep the numbers they were given, posts and signs get new ones. `group` is that of
-    every owner."""
+    it is. Cars and people keep the numbers they were given, posts and signs get new ones; one that goes on behind
+    somebody stays one (`post`). `group` is that of every owner."""
     from scipy import ndimage
 
     thing, found = np.zeros(what.shape, np.int32), []
@@ -485,8 +544,9 @@ def _single(
         elif mine.any():
             thing[mine] = ndimage.label(mine)[0][mine] + 256
     first = int(thing.max()) + 1
-    posts, _ = ndimage.label(what == THIN, np.ones((3, 3)))
-    thing[posts > 0] = posts[posts > 0] + first
+    thin = what == THIN
+    of, _ = ndimage.label(thin | post, np.ones((3, 3)))
+    thing[thin] = of[thin] + first
     for number, box in enumerate(ndimage.find_objects(thing), 1):
         if box is not None:
             kinds = what[box][thing[box] == number]
@@ -531,8 +591,9 @@ def _whole(
     stands = mask.any(0) & (what[under, column] == GROUND) & ring.shown[under, column]
     stands &= np.isfinite(true[under, column])
     if kind != VEHICLE:
-        stands &= lowest > high - 1 - max(6 * px, 0.06 * high)
-    if stands.sum() >= max(1, min(12 * px, 0.4 * wide)):
+        feet = lowest > high - 1 - max(6 * px, 0.06 * high)
+        stands &= feet
+    if stands.sum() >= max(1, min(12 * px, 0.4 * ((feet & mask.any(0)).sum() if kind == THIN else wide))):
         # The ground says less the flatter it is seen, and how tall such a thing usually is says something too.
         off = np.percentile((true[under, column] - each)[stands], 20 if kind == VEHICLE else 50)
         down = max(-float(ring.slope[under[stands]].min()), 0.01)
@@ -614,7 +675,7 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     pairs = given.owners[frame].astype(int) * 8 + GROUPS[given.names[frame]]
     group = np.bincount(pairs.ravel(), minlength=2048).reshape(256, 8).argmax(1)
     group[0] = UNKNOWN
-    thing, found = _single(what, whose, group)
+    thing, found = _single(what, whose, group, given.posts(frame, part))
     found, posts = _faded(true, what, thing, found, px) if steady.thick else (found, [])
     if steady.shift is not None:
         size = steady.shift.shape[2] / far.shape[1]
@@ -800,6 +861,7 @@ def _do(item: object) -> object:
 
 def steadied(given: Given, parts: int = 1) -> tuple[Steady, list[Look]]:
     """First every frame by itself, in small pictures, and then all together."""
+    given.look_for_posts(parts)
     frames = range(FRAMES)
     offsets, missed = zip(*_each(lambda f: _offsets(given, f), frames, parts), strict=True)
     steady = Steady(scales(np.stack(offsets)), float(np.nanmedian(missed)))
@@ -943,10 +1005,10 @@ class Memory:
         away, at = ndimage.distance_transform_edt(~moves, return_indices=True)
         shade = np.where(view.what[tuple(at)] == VEHICLE, 0.9, 0.35) * FOCAL / COARSE / np.exp(view.far[tuple(at)])
         clear = view.known & ~moves & ((away > np.maximum(shade, 3)) if moves.any() else True)
-        out = []
-        for mine in (view.what == GROUND, np.isin(view.what, (TREE, BUILT, SKY)) | parked):
-            mine = np.pad(clear & mine, 1)
-            out.append((ndimage.distance_transform_edt(mine)[1:-1, 1:-1] / 6).clip(0, 1))
+        out, stands = [], np.isin(view.what, (TREE, BUILT, SKY)) | parked
+        for mine, rim in (view.what == GROUND, 0), (stands, 2):  # the sky has the rim of a sign in it
+            deep = ndimage.distance_transform_edt(np.pad(clear & mine, 1))[1:-1, 1:-1]
+            out.append(((deep - rim) / (6 - rim)).clip(0, 1))
         return np.stack(out).astype(np.float32)
 
     def shows(self, frame: int, place: np.ndarray, stands: np.ndarray) -> np.ndarray:

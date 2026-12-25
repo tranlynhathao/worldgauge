@@ -229,11 +229,14 @@ def test_things_keep_their_outlines_in_front_of_what_is_as_dark(small):
     given = SimpleNamespace(
         scene=Lane(), names=[names[1::2, ::2]], owners=[owners], own=lambda f: own, picture=lambda f: picture
     )
+    given.posts = lambda frame, part: np.zeros(lift.Ring(given.scene, frame, part).shown.shape, bool)
     ring, what, _, _ = lift._parts(given, 0, 1)
     true = lift.GROUPS[ring.of(names, 0)]
     for kind in (lift.PERSON, lift.THIN):
         kept, more = (what == kind) & (true == kind), (what == kind) & (true != kind)
         assert kept.sum() > 0.85 * (true == kind).sum() and more.sum() < 0.15 * (true == kind).sum(), kind
+    head = ring.of(np.pad(np.ones((50, 40), np.uint8), ((250, HEIGHT - 300), (420, WIDTH - 460))), 0) > 0
+    assert (what[head] == lift.PERSON).mean() > 0.8
 
 
 def test_all_that_belongs_to_somebody_is_a_person(small):
