@@ -207,6 +207,27 @@ def test_the_road_that_the_car_drives_over_does_not_stand(small):
     np.testing.assert_array_equal(np.delete(names, 8, 0), np.delete(right, 8, 0))
 
 
+@pytest.mark.parametrize(("lower", "rows"), [(0.03, 0), (0.23, 6)])
+def test_what_lies_behind_a_kerb_is_a_gap_and_not_the_kerb_drawn_longer(monkeypatch, lower, rows):
+    for name, value in FULL.items():
+        monkeypatch.setattr(lift, name, value)
+    ring = lift.Ring(Lane(), 0)
+    down = np.maximum(-ring.slope[:, None], 0.01) * np.ones(len(ring.around))
+    far = np.log(np.where(down > 0.1, 1.5, 1.5 + lower) / down)  # behind the kerb, 15 m away, it goes down
+    no = np.zeros(far.shape, int)
+    more = {"colour": None, "airy": no > 0, "beyond": None, "about": {}, "still": set()}
+    view = lift.Look(ring=ring, far=far, what=no + lift.GROUND, thing=no, known=down > 0.02, **more)
+    row, _, close = lift.raised(view)
+    edge = round((lift.ABOVE + 0.1 + lift.LIFT / 15) * lift.FOCAL)  # where it is seen from further up
+    around = slice(edge - 100, edge + 300)
+    assert np.abs(np.isnan(row[around]).sum(0) - rows).max() <= 1
+    down = (np.arange(lift.HIGH) + 0.5) / lift.FOCAL - lift.ABOVE
+    true = np.where(np.arange(lift.HIGH) < edge, 1.5 + lower + lift.LIFT, 1.5 + lift.LIFT) / down
+    away = np.exp(close[:, 1000])
+    sure = np.isfinite(away) & (np.abs(np.arange(lift.HIGH) - edge) > 2)
+    np.testing.assert_allclose(away[around][sure[around]], true[around][sure[around]], rtol=0.01)
+
+
 def in_fog(away: np.ndarray) -> np.ndarray:
     """On the right everything further than 9 m fades, and the network takes it for near."""
     return np.where(np.arange(away.shape[1]) > 320, np.minimum(away, 9), away)
