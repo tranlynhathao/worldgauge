@@ -1039,7 +1039,8 @@ def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.n
     some = known & (wood | (kinds != TREE) & np.isin(view.what, (GROUND, BUILT)))
     if not some.any():
         return np.zeros((3, *far.shape), np.float16)
-    far = _going_on(far, kinds, view.far, view.what, clear[frame])
+    # All of a wood goes by the others, and so it need not go on from what this frame shows.
+    far = np.where(wood, far, _going_on(far, kinds, view.far, view.what, clear[frame]))
     reach, share = REACH / view.ring.part, np.zeros(far.shape, np.float32)
     things = np.where(np.isin(view.what, THINGS), view.far, np.inf)
     closest = ndimage.minimum_filter(things, 2 * round(reach) + 1)
@@ -1465,30 +1466,38 @@ def _log(colour: np.ndarray) -> np.ndarray:
     return np.log(np.maximum(colour, 0, dtype=np.float32) + 8)
 
 
-def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np.ndarray:
+def _light(
+    off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple, own: np.ndarray | None = None
+) -> np.ndarray:
     """What to add to another frame's logarithms so that it goes on from what is known, for every cell. `off` is
     the difference where both show the same. It changes slowly, on the ground and on what stands each for itself:
-    what differs in its hue, or from all that is around it, is not the same thing in both."""
+    what differs in its hue, or from all that is around it, is not the same thing in both. What the frame shows
+    itself, `own`, counts for half of it: matched only to what others have filled in before, the light of a wide
+    gap would drift away from one to the next."""
     from scipy import ndimage
 
     out, (high, wide) = np.zeros_like(off), ((n + 1) // 2 for n in shape)  # twice as small is enough for this
     hue = np.abs(off - off.mean(-1, keepdims=True)).max(-1)
-    sure = sure / (1 + (hue / 0.25) ** 2)
     for lies in (True, False):
-        mine = cells.lies == lies
-        some = mine & (sure > 0.05)
-        if some.sum() < 30:
-            continue
-        y, x, near = cells.y[mine], cells.x[mine], np.median(off[some], 0)
-        at, theirs = y // 2 * wide + x // 2, off[mine]
-        for width in (0.8, 0.4, 0.2):
-            weight = sure[mine] / (1 + (np.abs(theirs - near).max(-1) / width) ** 2)
-            sums = [np.bincount(at, w, high * wide) for w in (*(theirs * weight[:, None]).T, weight)]
-            small = ndimage.gaussian_filter(np.float32(sums).reshape(4, high, wide), (0, 2.5, 2.5))
-            known = small[3] > 0.016
-            mean = np.where(known, small[:3] / np.maximum(small[3], 1e-6), 0).transpose(1, 2, 0)
-            near = _sample(spread(mean, known[..., None].astype(np.float32)), (x + 0.5) / 2, (y + 0.5) / 2)
-        out[mine] = near
+        mine, changes = cells.lies == lies, []
+        y, x, theirs = cells.y[mine], cells.x[mine], off[mine]
+        at = y // 2 * wide + x // 2
+        for trust in (sure,) if own is None else (sure, own):
+            much = trust[mine] / (1 + (hue[mine] / 0.25) ** 2)
+            some = much > 0.05
+            if some.sum() < 30:
+                continue
+            near = np.median(theirs[some], 0)
+            for width in (0.8, 0.4, 0.2):
+                weight = much / (1 + (np.abs(theirs - near).max(-1) / width) ** 2)
+                sums = [np.bincount(at, w, high * wide) for w in (*(theirs * weight[:, None]).T, weight)]
+                small = ndimage.gaussian_filter(np.float32(sums).reshape(4, high, wide), (0, 2.5, 2.5))
+                known = small[3] > 0.016
+                mean = np.where(known, small[:3] / np.maximum(small[3], 1e-6), 0).transpose(1, 2, 0)
+                near = _sample(spread(mean, known[..., None].astype(np.float32)), (x + 0.5) / 2, (y + 0.5) / 2)
+            changes.append(near)
+        if changes:
+            out[mine] = np.mean(changes, 0)
     return out.clip(-1.8, 1.2)
 
 
@@ -1568,7 +1577,8 @@ def _gathered(
         if not len(some) or (shows * (times < often)).max() < 0.02:
             continue
         theirs = _log(seen_by(f, memory.small[f], cells.of(some), spot[some]))
-        more = _light(light[some] - theirs, sure[some] * shows[some], cells.of(some), shape)
+        off, own = light[some] - theirs, known[1][some] * shows[some]
+        more = _light(off, sure[some] * shows[some], cells.of(some), shape, own)
         more = _within(theirs, more, bounds[:, some])
         now = shows[some, None] * (1 - sure[some, None])
         light[some] += now * (theirs + more - light[some]) / np.maximum(sure[some, None] + now, 1e-6)

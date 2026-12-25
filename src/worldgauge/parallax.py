@@ -18,7 +18,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-MORE = np.arange(-4, 12) * 0.1  # what is tried to be added to the logarithm of a distance
+MORE = np.arange(-4, 19) * 0.1  # what is tried to be added to the logarithm of a distance: much in fog
 DRIVEN = (1.2, 2.5, 4.0)  # metres along the road between two frames that are compared
 TABLE = (30, 10, 17)  # into how many parts the distances, the rows and the columns of a picture are divided
 FIRST, STEP = np.log(2), 0.15  # the logarithm of the first distance, and from one to the next
