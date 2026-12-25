@@ -21,7 +21,8 @@ const { Chart } = await import(process.argv[1]);
 const { about, bytes, origin, way, asked } = JSON.parse(readFileSync(0, 'utf8'));
 const gl = new Proxy({}, { get: (_, name) => name === 'getExtension' ? () => null : () => ({}) });
 const chart = new Chart({ gl, programs: {}, program: () => ({}), texture: () => ({}) });
-chart.load(about, Uint8Array.from(Buffer.from(bytes, 'base64')).buffer, { width: 8, height: 8 }, origin, way);
+chart.load(about, Uint8Array.from(Buffer.from(bytes, 'base64')).buffer, { width: 8, height: 8 }, origin, way,
+  new ArrayBuffer(0), { low: [0, 0, 0], step: 1 });
 chart.begin(); chart.band([[0, 0], [10, 0]], 2, [1, 1, 1, 1]); chart.arc([5, 0], 1, 2, 0, 2*Math.PI, [1, 0, 0, 1]);
 console.log(JSON.stringify({ heights: asked.map(p => chart.ground(...p)), flat: chart.flat, points: chart.points,
   parts: chart.parts, standing: chart.standing.map(p => p.kind) }));
@@ -146,13 +147,20 @@ def test_the_files_hold_the_map_the_road_and_the_walls(written):
 
     about, folder = written
     corners, (columns, rows) = sum(about["corners"].values()), about["ground"]["size"]
-    raw = np.frombuffer((folder / "map.bin").read_bytes(), "<u2")
-    assert len(raw) == 4 * (corners + about["points"]) + columns * rows
+    raw, every = np.frombuffer((folder / "map.bin").read_bytes(), "<u2"), sum(n for n, _ in about["points"])
+    assert len(raw) == 4 * (corners + every) + columns * rows
     assert about["corners"] == {"lane": 6, "stop sign": 30}
-    places = raw[: 4 * (corners + about["points"])].reshape(-1, 4)[:, :3] * about["step"] + about["low"]
+    places = raw[: 4 * (corners + every)].reshape(-1, 4)[:, :3] * about["step"] + about["low"]
     wall = places[corners:]
     assert np.abs(wall[:, 1] - 12).max() < 0.01 and np.ptp(wall[:, 0]) > 49
     assert 1000 < len(wall) == len(np.unique(wall, axis=0))
+    (none, _), (near, close), (rest, apart) = about["points"]  # the wall stands 12 m from the way
+    assert none == 0 and near > 2 * rest and close < apart
+    assert (
+        np.hypot(*np.moveaxis(wall[:near, :2] - [0, 0], -1, 0)).max()
+        < 18.1
+        < 1 + np.hypot(*wall[near:, :2].T).min()
+    )
     heights = raw[-columns * rows :].reshape(rows, columns) * about["step"] + about["low"][2]
     across = about["ground"]["low"][0] + np.arange(columns) + 0.5
     inner = (across > -25) & (across < 35)

@@ -467,9 +467,18 @@ def _stage(args: argparse.Namespace) -> None:
     store = cosmos.Store(args.data)
     videos, verdicts = _videos(args, store), _verdicts(args, store)
     scene = store.scene(next(iter(videos)).clip, args.chunk)
-    keys = stage.write(scene, store, videos, [row for video in videos for row in verdicts[video]()], args.out)
+    findings = [row for video in videos for row in verdicts[video]()]
+    keys = stage.write(scene, store, videos, _plan(args, store, scene), findings, args.out)
     if args.pasted:
         _proofs(args, scene, videos, keys)
+
+
+def _plan(args: argparse.Namespace, store: cosmos.Store, scene: Scene) -> Path:
+    """The drawing of the scene from which Cosmos made its videos."""
+    wanted = cosmos.Video(scene.clip, scene.chunk, "")
+    entries = [entry for entry in archive.load_index(args.plans) if cosmos.Video.named(entry.name) == wanted]
+    [plan] = store.videos(entries, conditions=True).values()
+    return plan
 
 
 def _proofs(
@@ -780,6 +789,7 @@ def main() -> None:
     show.add_argument("--confirmed", type=Path, help="the output of `confirm`")
     show.add_argument("--pasted", type=Path, help="the output of `paste`")
     show.add_argument("--cutouts", type=Path, help="and that of `cutouts`, to show both side by side")
+    show.add_argument("--plans", type=Path, default=Path("index/conditions.csv.gz"), help="what Cosmos was given")
     show.add_argument("--clip", required=True, help="the start of its name is enough")
     show.add_argument("--chunk", type=int, choices=(0, 1), required=True)
     show.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")

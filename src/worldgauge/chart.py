@@ -27,7 +27,7 @@ KINDS = ("lane", "crossing", "white", "yellow", "kerb", "stop", "pole", "sign", 
 AROUND = 70.0  # metres from the way of the car: as far as the chart goes
 CELL = 1.0  # metres between the heights of the ground
 FINE = 14  # pixels of the road to a metre
-SPACING = 0.16  # metres between the points
+SPACINGS = ((10.0, 0.07), (18.0, 0.1), (np.inf, 0.16))  # up to so far from the way, so close are the points
 _CORNER = np.dtype([("place", "<u2", 3), ("kind", "u1"), ("high", "u1")])
 _FLOOR = 0.35  # what is lower is the ground
 
@@ -244,6 +244,8 @@ def lasting(
 
 def thin(points: np.ndarray, spacing: float) -> np.ndarray:
     """The indices of one point in each cube of this size."""
+    if not len(points):
+        return np.empty(0, int)
     cells = np.floor((points - points.min(0)) / spacing).astype(np.int64)
     return np.unique(np.ravel_multi_index(cells.T, cells.max(0) + 1), return_index=True)[1]
 
@@ -303,6 +305,7 @@ def write(scene: Scene, store: cosmos.Store, sweeps: Iterable[np.ndarray], out: 
     """The files of the chart, and what the viewer has to know of them. The sweeps are the output of
     `lidar.still`."""
     from PIL import Image
+    from scipy.spatial import cKDTree
 
     way = np.array([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
     low = np.floor(way[:, :2].min(0) - AROUND)
@@ -323,8 +326,12 @@ def write(scene: Scene, store: cosmos.Store, sweeps: Iterable[np.ndarray], out: 
     levels = np.round(picture.clip(0, 1) * 255).astype(np.uint8)
     pixels = np.dstack([levels[..., 0]] * 3 + [levels[..., 1]])
     Image.fromarray(pixels.transpose(1, 0, 2)).save(out / "road.webp", quality=72, alpha_quality=60, method=6)
-    beside = np.flatnonzero((over > _FLOOR) & (over < 25))
-    beside = beside[thin(points[beside, :3], SPACING)]
+    beside, spaced = np.flatnonzero((over > _FLOOR) & (over < 25)), []
+    away, least = cKDTree(way[:, :2]).query(points[beside, :2])[0], 0.0
+    for most, spacing in SPACINGS:
+        some, least = beside[(away >= least) & (away < most)], most
+        spaced.append(some[thin(points[some, :3], spacing)])
+    beside = np.concatenate(spaced)
 
     shapes: dict[str, list[Triangles]] = {}
     for kind in MAP:
@@ -344,7 +351,7 @@ def write(scene: Scene, store: cosmos.Store, sweeps: Iterable[np.ndarray], out: 
         file.write(np.round((heights - base[2]) / step).astype("<u2").T.tobytes())
     return {
         "corners": {name: 3 * sum(map(len, s)) for name, s in shapes.items()},
-        "points": len(beside),
+        "points": [[len(some), spacing] for some, (_, spacing) in zip(spaced, SPACINGS, strict=True)],
         "low": base.tolist(),
         "step": step,
         "ground": {"low": low.tolist(), "cell": CELL, "size": list(map(int, shape))},
