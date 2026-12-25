@@ -10,7 +10,7 @@ import io
 import itertools
 import tarfile
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -127,6 +127,17 @@ class Ground:
         height = spread(np.where(flat, whole, 0)[..., None], 1.0 * flat[..., None])[..., 0]
         away = CELL * ndimage.distance_transform_edt(~flat)
         return cls(low, ndimage.gaussian_filter(height, 0.8, mode="nearest"), away.astype(np.float32))
+
+    def closed(self, wide: float = 3) -> Ground:
+        """The same, but a gap that is no wider than this counts as measured if the ground goes on behind it. The
+        beams do not reach the road under a car that is parked."""
+        from scipy import ndimage
+
+        reach = wide / 2 / CELL
+        edge = int(reach) + 2
+        grown = ndimage.distance_transform_edt(np.pad(self.away <= wide / 2, edge))[edge:-edge, edge:-edge]
+        away = CELL * ndimage.distance_transform_edt((self.away > 0) & (grown <= reach))
+        return replace(self, away=away.astype(np.float32))
 
     def _of(self, values: np.ndarray, place: np.ndarray) -> np.ndarray:
         from scipy import ndimage

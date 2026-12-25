@@ -208,6 +208,80 @@ def test_the_road_that_the_car_drives_over_does_not_stand(small):
     np.testing.assert_array_equal(np.delete(names, 8, 0), np.delete(right, 8, 0))
 
 
+def test_things_keep_their_outlines_in_front_of_what_is_as_dark(small):
+    """Somebody with a dark head walks before a dark hill, and a grey post stands before a grey house."""
+    names, picture = np.full((HEIGHT, WIDTH), ROAD, np.uint8), np.empty((HEIGHT, WIDTH, 3), np.uint8)
+    picture[:] = 225, 215, 200
+    picture[:200], names[:200] = (150, 180, 230), SKY
+    picture[200:330, :700], names[200:330, :700] = (38, 42, 40), 8
+    picture[120:420, 760:1240], names[120:420, 760:1240] = (120, 118, 112), WALL
+    drawn = Image.fromarray(picture)
+    drawing = ImageDraw.Draw(drawn)
+    for box, colour in {(420, 250, 460, 300): 45, (400, 300, 480, 430): 170, (405, 430, 475, 560): 30}.items():
+        drawing.rectangle(box, (colour, colour - 4, colour + 4))  # head, coat and trousers
+        names[box[1] : box[3], box[0] : box[2]] = WALKER
+    drawing.rectangle((900, 60, 920, 600), (100, 100, 100))
+    names[60:600, 900:920] = 5
+    noise = np.random.default_rng(1).normal(0, 3, picture.shape)
+    picture = (np.asarray(drawn) + noise).clip(0, 255).astype(np.uint8)
+    owners = (names == WALKER)[1::2, ::2].astype(np.uint8)
+    own = np.zeros((HEIGHT, WIDTH), bool)
+    given = SimpleNamespace(
+        scene=Lane(), names=[names[1::2, ::2]], owners=[owners], own=lambda f: own, picture=lambda f: picture
+    )
+    ring, what, _, _ = lift._parts(given, 0, 1)
+    true = lift.GROUPS[ring.of(names, 0)]
+    for kind in (lift.PERSON, lift.THIN):
+        kept, more = (what == kind) & (true == kind), (what == kind) & (true != kind)
+        assert kept.sum() > 0.85 * (true == kind).sum() and more.sum() < 0.15 * (true == kind).sum(), kind
+
+
+def test_all_that_belongs_to_somebody_is_a_person(small):
+    lane = Lane()
+    given = filmed(lane, Frames(lane))
+    right, names = given.names, given.names.copy()
+    for one, was in zip(names, right, strict=True):
+        rows, columns = np.nonzero(was == WALKER)
+        legs = rows > np.quantile(rows, 0.7)
+        one[rows[legs], columns[legs]] = 20  # water
+    np.testing.assert_array_equal(lift.replace(given, names=names).names, right)
+
+
+def test_a_step_in_the_ground_that_nobody_sees_is_left_out(small):
+    """On the right the ground was measured three metres lower from 8 m on, but the video shows a flat place."""
+    lane = Lane()
+    given = filmed(lane, Frames(lane))
+    x, y = np.indices(given.earth.height.shape) * lidar.CELL + given.earth.low[:, None, None]
+    given.earth.height[(x > 17) & (y < -1.5)] = -3
+    steady, _ = lift.steadied(given)
+    view = lift.look(given, 12, steady)
+    pose = lane.camera_pose(12)
+    away, _, what = lane.cast(pose[:3, 3], view.ring.rays.reshape(-1, 3), 12)
+    behind = pose[0, 3] + view.ring.rays[..., 0] * away.reshape(view.far.shape) > 17.5
+    side = np.degrees(view.ring.around)[None] < -20
+    place = view.known & (what.reshape(view.far.shape) == ROAD) & (view.what == lift.GROUND) & behind & side
+    assert place.sum() > 500
+    assert np.median(np.abs(view.far - np.log(away).reshape(view.far.shape))[place]) < 0.05
+
+
+def test_the_road_goes_on_where_no_beam_reached_it(small):
+    """On the left the network takes all for closer than it is, and no beam went to the wheels of the car."""
+    lane = Lane()
+    given = filmed(lane, Frames(lane))
+    given.away[:, :, :250] -= 110  # by a fifth
+    x, y = np.indices(given.earth.height.shape) * lidar.CELL + given.earth.low[:, None, None]
+    given.earth.away[(np.abs(x - 17) < 3.5) & (np.abs(y - 4) < 2)] = 1
+    view = lift.look(given, 12, lift.steadied(given)[0])
+    eye = lane.camera_pose(12)[:3, 3]
+    rays = view.ring.rays.reshape(-1, 3)
+    away, _, what = lane.cast(eye, rays, 12)
+    x, y, _ = (eye + rays * np.where(what == ROAD, away, 0)[:, None]).T
+    gap = (what == ROAD) & (np.abs(x - 17) < 3) & (np.abs(y - 4) < 1.5)
+    gap = gap.reshape(view.far.shape) & view.known & (view.what == lift.GROUND)
+    assert gap.sum() > 100
+    assert np.abs(view.far - np.log(away).reshape(gap.shape))[gap].max() < 0.1
+
+
 @pytest.mark.parametrize(("lower", "rows"), [(0.03, 0), (0.23, 6)])
 def test_what_lies_behind_a_kerb_is_a_gap_and_not_the_kerb_drawn_longer(monkeypatch, lower, rows):
     for name, value in FULL.items():
@@ -248,6 +322,17 @@ def test_everything_is_as_far_away_as_the_road_tells(small, far, thick):
         where = view.known & (named == kind) & (view.what == group)
         assert where.sum() > 500
         assert np.median(np.abs(view.far - true)[where]) < (0.01 if kind == ROAD else 0.15), kind
+
+
+def test_in_fog_a_lamp_takes_the_glow_around_it_along():
+    what = np.full((300, 800), lift.SKY)
+    what[260:], what[90:260, 395:405] = lift.BUILT, lift.THIN
+    far = np.log(np.where(what == lift.THIN, 12, 60)).astype(np.float32)
+    clear, fog = (np.exp(lift._overhead(far, what, what == lift.TREE, 1, thick)) for thick in (False, True))
+    sky = what == lift.SKY
+    np.testing.assert_allclose(clear[sky], 60, rtol=0.01)
+    np.testing.assert_allclose(fog[70:200, 350:450], 12, rtol=0.1)
+    np.testing.assert_allclose(fog[:, :140][sky[:, :140]], 60, rtol=0.01)
 
 
 def test_a_film_comes_with_what_the_viewer_needs(small, drive, tmp_path):

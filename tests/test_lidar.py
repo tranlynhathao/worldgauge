@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from worldgauge.lidar import Ground, Sweep, beams, nearest
+from worldgauge.lidar import CELL, Ground, Sweep, beams, nearest
 from worldgauge.scene import Object
 
 SENSOR = np.array([1.0, 2.0, 2.0])
@@ -85,3 +85,15 @@ def test_a_ray_ends_where_the_ground_was_measured():
     found = ground.meets(eye, rays / long[:, None])
     np.testing.assert_allclose(found[:3], long[:3], rtol=0.02)
     assert np.isinf(found[3:]).all()  # beneath the house and beyond the last point nothing was measured
+
+
+def test_the_road_under_a_parked_car_counts_as_measured():
+    x = np.arange(80)[:, None] * np.ones((1, 80), int)
+    # Nothing was measured on two metres, nor further away than fifteen.
+    nobody = np.where((x > 25) & (x < 34), np.minimum(x - 25, 34 - x), np.maximum(x - 60, 0))
+    ground = Ground(np.zeros(2), np.zeros((80, 80)), (CELL * nobody).astype(np.float32))
+    inside = np.s_[8:, 8:-8]  # nobody knows how the gap goes on outside of the map
+    closed, less = ground.closed().away[inside], ground.closed(1.5).away[inside]
+    assert (closed[:52] == 0).all()
+    np.testing.assert_allclose(closed[52:], ground.away[inside][52:])
+    np.testing.assert_allclose(less, ground.away[inside])

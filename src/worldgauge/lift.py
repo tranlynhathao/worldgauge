@@ -217,15 +217,21 @@ class Given:
             return [np.concatenate([p[key] for p in parts])[np.argsort(frames)] for key in keys]
 
         pictures = [_opened(folder / "whole", frame) for frame in range(FRAMES)]
-        return cls(
-            scene, earth, pictures, *joined("names", "names", "owners"), *joined("away", "away"), bonnet(lower)
-        )
+        found = *joined("names", "names", "owners"), *joined("away", "away")
+        return cls(scene, earth.closed(), pictures, *found, bonnet(lower))
 
     def __post_init__(self) -> None:
-        roads = {frame: road for frame in range(len(self.names)) if (road := self._driven(frame)).any()}
-        self.names = self.names.copy() if roads else self.names
-        for frame, road in roads.items():
-            self.names[frame][road] = 0
+        self.names = np.stack([self._theirs(frame) for frame in range(len(self.names))])
+        for frame in range(len(self.names)):
+            self.names[frame][self._driven(frame)] = 0
+
+    def _theirs(self, frame: int) -> np.ndarray:
+        """The classes, but all that belongs to a thing is what most of it is. A leg in front of water was found to
+        be a part of somebody, and called water even so."""
+        names, whose = self.names[frame], self.owners[frame].astype(int)
+        of = np.bincount((whose * 32 + names).ravel(), minlength=256 * 32).reshape(256, 32).argmax(1)
+        thing = np.isin(GROUPS[of], THINGS) & (np.arange(256) > 0)
+        return np.where(thing[whose], of[whose], names).astype(names.dtype)
 
     def _driven(self, frame: int) -> np.ndarray:
         """The road where it was taken for something that stands, like a bridge: the car drives over it. Whatever
@@ -361,17 +367,35 @@ def _parts(given: Given, frame: int, part: int) -> tuple[Ring, np.ndarray, np.nd
     if part > 1:
         return ring, what, whose, None
     colour = ring.of(given.picture(frame).astype(np.float32))
-    for reach in (24, 8):
-        what = outlined(what, colour, reach)
+    # Things keep their outlines but for a few pixels, or a dark head goes to the dark hill behind it. Only the
+    # arms of a post are looked for in all of the sky around it, as the network misses many of them.
+    wide = outlined(what, colour, 24)
+    arms = (wide == THIN) & (what == SKY)
+    what = outlined(np.where((np.isin(what, THINGS) | np.isin(wide, THINGS)) & ~arms, what, wide), colour, 8)
     what[car] = GROUND
     return ring, what, whose, colour
 
 
-def _road(ring: Ring, earth: Ground) -> np.ndarray:
-    """The logarithm of how far away the measured ground is, or infinity."""
+def _road(ring: Ring, earth: Ground, what: np.ndarray, far: np.ndarray) -> np.ndarray:
+    """The logarithm of how far away the measured ground is, or infinity, also for what lies behind a step in it
+    that the picture does not show (`far` is what the network says): there the video has water instead of a slope,
+    or something else that was not there."""
     true, down = np.full(ring.rays.shape[:2], np.inf, np.float32), ring.slope < -0.012
     true[down] = earth.meets(ring.eye, ring.rays[down].reshape(-1, 3)).reshape(-1, len(ring.around))
-    return np.log(true)
+    true = np.log(true)
+    ground, last = (what == GROUND) & np.isfinite(true), len(true) - 1
+    # The next of the ground below every pixel, also below somebody who stands in front of it.
+    rows = np.where(ground, np.arange(last + 1)[:, None], last)
+    under = np.minimum.accumulate(rows[::-1], 0)[::-1][1:]
+    both = ground[:-1] & np.take_along_axis(ground, under, 0)
+    rise, seen = (
+        np.where(both, v[:-1] - np.take_along_axis(v, under, 0), 0) for v in (np.where(ground, true, 0), far)
+    )
+    down = np.log(np.maximum(-ring.slope, 0.01))
+    flat = down[under] - down[:-1, None]  # as much as on a road without a step
+    step = (rise - flat > 0.25) & (seen < rise / 2)
+    true[:-1][np.logical_or.accumulate(step[::-1], 0)[::-1]] = np.inf
+    return true
 
 
 def _offsets(given: Given, frame: int) -> tuple[np.ndarray, float]:
@@ -379,7 +403,8 @@ def _offsets(given: Given, frame: int) -> tuple[np.ndarray, float]:
     for each of `STEPS`, or not a number where too little of the road is seen. And how much of the road lies
     somewhere else even so."""
     ring, what, _, _ = _parts(given, frame, COARSE)
-    true, far = _road(ring, given.earth), ring.of(given.far(frame)) - _along(ring)
+    far = ring.of(given.far(frame)) - _along(ring)
+    true = _road(ring, given.earth, what, far)
     road = (what == GROUND) & ring.shown & (true < np.log(64)) & (np.abs(ring.around)[None] < 0.6)
     true, far, out = true[road], far[road], np.full(len(STEPS), np.nan)
     for k, step in enumerate(STEPS):
@@ -575,13 +600,16 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     """How far away everything in one frame is: the ground where it was measured, cars, people and posts each as
     one thing, and the sky as far as what is below it, so that it moves along and is torn nowhere."""
     ring, what, whose, colour = _parts(given, frame, part)
-    true, px = _road(ring, given.earth), 1 / part
-    far = ring.of(given.far(frame)) - _along(ring)
+    far, px = ring.of(given.far(frame)) - _along(ring), 1 / part
     far += np.interp(far, STEPS, steady.scale[frame]).astype(np.float32)
     _inwards(far, what, px)
+    true = _road(ring, given.earth, what, far)
     measured = (what == GROUND) & np.isfinite(true)
     if steady.thick:
         far += _missed(true - far, measured)
+    elif measured.any():  # where it was not measured the ground goes on from where it was
+        off = spread(np.where(measured, true - far, 0)[..., None], 1.0 * measured[..., None])[..., 0]
+        far += np.where(what == GROUND, off, 0).astype(np.float32)
     far[measured] = true[measured]
     pairs = given.owners[frame].astype(int) * 8 + GROUPS[given.names[frame]]
     group = np.bincount(pairs.ravel(), minlength=2048).reshape(256, 8).argmax(1)
@@ -611,7 +639,7 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
                     still.add(n)
         far[box] = np.where(mask, each, far[box])
     airy, beyond = _airy(what, colour) if colour is not None else (np.zeros(what.shape, bool), None)
-    far = _overhead(far, what, airy, part)
+    far = _overhead(far, what, airy, part, steady.thick)
     for place, foot, top, low in posts:  # the foot moves with the road, and the lamp with the fog around it
         share = ((place[0] - top) / max(low - top, 1) * 1.5 - 0.5).clip(0, 1)
         far[place] = -np.log(np.exp(-far[place]) * (1 - share) + np.exp(-foot) * share)
@@ -631,10 +659,10 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     )
 
 
-def _overhead(far: np.ndarray, what: np.ndarray, airy: np.ndarray, part: int) -> np.ndarray:
+def _overhead(far: np.ndarray, what: np.ndarray, airy: np.ndarray, part: int, thick: bool) -> np.ndarray:
     """The sky as far away as what it is seen above, so that nothing opens between them when the camera goes up,
     and around the crown of a tree as far as that, as some of its twigs are taken for sky. What else reaches into
-    it from the side, like a trunk, does not count."""
+    it from the side, like a trunk, does not count, but in fog a lamp takes the glow around it along."""
     from scipy import ndimage
 
     sky, below = what == SKY, np.zeros(what.shape, bool)
@@ -655,6 +683,10 @@ def _overhead(far: np.ndarray, what: np.ndarray, airy: np.ndarray, part: int) ->
     fill = spread((near * known)[..., None], known[..., None])[..., 0]
     for _ in range(2):
         fill = ndimage.uniform_filter(fill, max(3, 48 // part), mode="nearest")
+    if thick and (lamps := what == THIN).any():
+        away, at = ndimage.distance_transform_edt(~lamps, return_indices=True)
+        share = 0.5 + 0.5 * np.cos(np.pi * ((away * part - 60) / 180).clip(0, 1))
+        fill = fill * (1 - share) + near[tuple(at)] * share
     return np.where(sky, -np.log(np.maximum(fill, 1e-4)), far)
 
 
