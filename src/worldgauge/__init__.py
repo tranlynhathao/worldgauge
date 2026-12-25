@@ -1,1 +1,1 @@
-"""Checks generated driving worlds against the 3D scenes they were made from."""
+"""Checks AI-made driving videos against the real drives behind them."""

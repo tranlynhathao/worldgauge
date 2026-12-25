@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "worldgauge"
 version = "0.1.0"
-description = "Checks generated driving worlds against the 3D scenes they were made from, object by object"
+description = "Checks AI-made driving videos against the real drives behind them"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
