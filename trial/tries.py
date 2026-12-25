@@ -42,6 +42,7 @@ lift._beside = kept
 start = time.time()
 steady, looks = lift.steadied(given, parts)
 print(name, "missed", round(steady.missed, 4), "thick", steady.thick, "steadied", round(time.time() - start), "s", flush=True)
+np.save(out / "tables.npy", steady.tables.astype(np.float16))
 memory = lift.Memory(given, looks)
 print("memory", round(time.time() - start), "s", flush=True)
 painter = lift.Painter(Path(weights))
