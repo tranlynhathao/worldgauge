@@ -65,3 +65,44 @@ def test_what_is_closer_stays_closer():
     assert table.max() > 0.9 and table.min() < -0.1
     at_first = parallax.STEP * np.arange(parallax.TABLE[0])[:, None, None]
     assert (np.diff(at_first + table, axis=0) > -1e-5).all()
+
+
+def test_each_thing_goes_by_itself_and_as_a_whole():
+    """A trunk before a wall, as far away as the wall says the network, which is wrong only about the wall. The
+    lower half of the trunk tells nothing by itself."""
+    kind = np.zeros(FAR.shape, np.uint8)
+    kind[20:130, 40:230], kind[20:130, 110:140] = 3, 2
+    far, stands = np.full(FAR.shape, np.log(12), np.float32), kind > 0
+    found = np.where(kind == 2, fits(0), fits(0.5))
+    found[:, 70:, 110:140] = 0
+    nothing = np.full(FAR.shape, np.nan)
+    usual = parallax.told(parallax.settled(*parallax.votes(far, found, stands, nothing)), far, stands)
+    more = parallax.placed(far, kind, parallax.of_each(far, found, kind), usual, nothing)
+    assert np.abs(more[kind == 2]).max() < 0.05 and np.abs(more[kind == 3] - 0.5).max() < 0.05
+    assert np.abs(usual[kind[stands] == 2]).max() > 0.2  # which is not what is usual there
+
+
+def test_what_nothing_else_tells_of_stands_where_its_foot_is():
+    """All of it seems too close, also the ground, but there it was measured by how much."""
+    slope = np.linspace(0.3, -0.3, len(FAR))
+    ground = np.log(1.5 / np.maximum(-slope, 0.01))[:, None] * np.ones(FAR.shape)
+    kind, lies = np.zeros(FAR.shape, np.uint8), np.zeros(FAR.shape, bool)
+    kind[20:110], lies[110:] = 3, True
+    far, stands = np.where(lies, ground, ground[110]) - 0.3, kind > 0
+    foot = parallax.feet(far, stands, np.where(lies, ground - far, np.nan), slope)
+    assert np.isfinite(foot).any(0).all() and np.nanmax(np.abs(foot - 0.3)) < 0.05
+    more = parallax.placed(far, kind, parallax.of_each(far, 0 * fits(0), kind), np.zeros(stands.sum()), foot)
+    assert np.abs(more[stands] - 0.3).max() < 0.05
+
+
+def test_a_larger_picture_takes_over_what_was_found_for_the_same_thing():
+    """And nothing of what is beside it, also where the outline is not quite the same."""
+    near = np.broadcast_to(np.arange(FAR.shape[1]) < 100, FAR.shape)
+    small = np.stack([np.where(near, np.log(12), np.log(30)), np.where(near, 0.3, -0.2)]).astype(np.float16)
+    large = np.broadcast_to(np.arange(4 * FAR.shape[1]) < 402, tuple(4 * n for n in FAR.shape))
+    far = np.where(large, np.log(12), np.log(30)).astype(np.float32)
+    more = parallax.taken(small, np.zeros(parallax.TABLE), far, np.ones(far.shape, bool)).reshape(far.shape)
+    assert np.abs(more - np.where(large, 0.3, -0.2)).max() < 0.02
+    small[0][near] = np.nan  # nothing stands there in the small one: then it is as usual
+    more = parallax.taken(small, np.full(parallax.TABLE, 0.1), far, large)
+    assert np.abs(more - 0.1).max() < 0.02

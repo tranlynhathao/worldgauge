@@ -130,9 +130,11 @@ class Beside(Lane):
     """Along the road stand a house on the left, behind the parked car, and a hedge on the right, behind the one
     who walks."""
 
+    house = 6
+
     def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
         away, colour, what = super().cast(eye, rays, frame, *how, **more)
-        for side, high, kind, shade in ((9, 6, WALL, (150, 120, 100)), (-7, 1.6, PALM, (60, 90, 50))):
+        for side, high, kind, shade in ((9, self.house, WALL, (150, 120, 100)), (-7, 1.6, PALM, (60, 90, 50))):
             with np.errstate(divide="ignore", invalid="ignore"):
                 to = np.where(rays[:, 1] * side > 0, (side - eye[1]) / rays[:, 1], np.inf)
                 x, _, z = (eye + rays * to[:, None]).T
@@ -140,6 +142,22 @@ class Beside(Lane):
             x, z = x[hit], z[hit]
             wave = 30 * np.sin(2.1 * x) * np.cos(2.7 * z) + 20 * np.sin(5.3 * x + 1.7 * z)
             away[hit], colour[hit], what[hit] = to[hit], shade + wave[:, None], kind
+        return away, colour, what
+
+
+class Trunk(Beside):
+    """And before the house, which is low, stands a high and thick trunk."""
+
+    house = 2.5
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
+        away, colour, what = super().cast(eye, rays, frame, *how, **more)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            to = np.where(rays[:, 0] > 0, (14 - eye[0]) / rays[:, 0], np.inf)
+            _, y, z = (eye + rays * to[:, None]).T
+            trunk = (to < away) & (np.abs(y - 8) < 0.6) & (z > 0) & (z < 7)
+        colour[trunk] = np.array([60, 50, 35]) + 25 * np.sin(6 * z[trunk] + 3 * y[trunk])[:, None]
+        away[trunk], what[trunk] = to[trunk], PALM
         return away, colour, what
 
 
@@ -411,6 +429,21 @@ def test_what_stands_beside_the_road_is_where_the_drive_past_it_shows_it(small, 
         there, what = truth(lane, one)
         known = one.sure > 0.5
         assert alike(one.picture, there, known & np.isin(what, (WALL, PALM)) & inner(known)) > 30
+
+
+def test_a_trunk_stays_upright_where_the_network_is_wrong_about_the_house_behind_it(small):
+    """In the same part of the picture both seem as far away, but only the trunk is."""
+    lane = Trunk()
+    given = filmed(lane, Frames(lane), lambda away, what: away * np.where((away < 44) & (what == WALL), 0.67, 1))
+    steady, _ = lift.steadied(given)
+    for frame in (3, 9):
+        view = lift.look(given, frame, steady)
+        true, _, what = lane.cast(view.ring.eye, view.ring.rays.reshape(-1, 3), frame)
+        true, what = (v.reshape(view.far.shape) for v in (true, what))
+        trunk = view.known & (what == PALM) & (view.what == lift.TREE) & (view.ring.around > 0)[None]
+        off = np.where(inner(trunk) & trunk, view.far - np.log(np.where(trunk, true, 1)), np.nan)
+        rows = np.nanmedian(off[np.isfinite(off).sum(1) > 3], 1)
+        assert len(rows) > 60 and np.abs(rows).max() < 0.1 and np.ptp(rows) < 0.03
 
 
 def test_a_gap_is_as_deep_as_what_lies_behind_it():
