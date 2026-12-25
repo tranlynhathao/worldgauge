@@ -1042,7 +1042,7 @@ def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np
     what differs in its hue, or from all that is around it, is not the same thing in both."""
     from scipy import ndimage
 
-    out = np.zeros_like(off)
+    out, (high, wide) = np.zeros_like(off), ((n + 1) // 2 for n in shape)  # twice as small is enough for this
     hue = np.abs(off - off.mean(-1, keepdims=True)).max(-1)
     sure = sure / (1 + (hue / 0.25) ** 2)
     for lies in (True, False):
@@ -1051,14 +1051,14 @@ def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np
         if some.sum() < 30:
             continue
         y, x, near = cells.y[mine], cells.x[mine], np.median(off[some], 0)
+        at, theirs = y // 2 * wide + x // 2, off[mine]
         for width in (0.8, 0.4, 0.2):
-            weight = sure[mine] / (1 + (np.abs(off[mine] - near).max(-1) / width) ** 2)
-            small = np.zeros((*shape, 4), np.float32)
-            small[y, x] = np.concatenate([off[mine] * weight[:, None], weight[:, None]], 1)
-            small = ndimage.gaussian_filter(small, (5, 5, 0))
-            count = np.where(small[..., 3:] > 0.004, small[..., 3:], 0)
-            known = count > 0
-            near = spread(small[..., :3] / np.maximum(count, 1e-6) * known, known.astype(np.float32))[y, x]
+            weight = sure[mine] / (1 + (np.abs(theirs - near).max(-1) / width) ** 2)
+            sums = [np.bincount(at, w, high * wide) for w in (*(theirs * weight[:, None]).T, weight)]
+            small = ndimage.gaussian_filter(np.float32(sums).reshape(4, high, wide), (0, 2.5, 2.5))
+            known = small[3] > 0.016
+            mean = np.where(known, small[:3] / np.maximum(small[3], 1e-6), 0).transpose(1, 2, 0)
+            near = _sample(spread(mean, known[..., None].astype(np.float32)), (x + 0.5) / 2, (y + 0.5) / 2)
         out[mine] = near
     return out.clip(-1.8, 1.2)
 
@@ -1086,7 +1086,7 @@ def _gathered(
     # First in small: every frame with its light changed, until every place was seen a few times.
     found, times, often = [], np.zeros(len(cells.y), np.float32), 1 if metres else OFTEN
     for f in ([frame] if metres else []) + order:
-        if not (times < often).any() or len(found) == 5 * OFTEN:
+        if (times < often).mean() < 0.01 or len(found) == 5 * OFTEN:
             break
         shows = memory.shows(f, spot, ~cells.lies) * (cells.lies | (not metres))
         some = np.flatnonzero(shows > 0)
