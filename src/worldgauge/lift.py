@@ -867,6 +867,35 @@ def _passed(given: Given, small: Sequence[Glance], long: np.ndarray, frame: int)
     return *usual, parallax.of_each(here.far, fits, here.kind)
 
 
+def _together(
+    given: Given, small: Sequence[Glance], own: Sequence[np.ndarray], feet: Sequence[np.ndarray], frame: int
+) -> np.ndarray:
+    """The votes on how far away trees and buildings are in one frame, and with them those of the frames around it
+    on the same places in the world, so that nothing jumps from one frame to the next."""
+    here, ring = small[frame], Ring(given.scene, frame, COARSE)
+    stands = here.kind > 0
+    rays, far, kind = ring.rays[stands], here.far[stands], here.kind[stands]
+    out, much = parallax.standing(here.far, here.kind, own[frame], feet[frame]), 1.0
+    for k in (-4, -3, -2, -1, 1, 2, 3, 4):
+        if not 0 <= (f := frame + k) < len(small):
+            continue
+        there, other = small[f], Ring(given.scene, f, COARSE)
+        votes = parallax.standing(there.far, there.kind, own[f], feet[f])
+        much += (weight := 1 - abs(k) / 5)
+        for all_, more in zip(out, parallax.MORE, strict=True):
+            x, y, along = seen(other, ring.eye + rays * np.exp(far + np.float32(more))[:, None])
+            some = (x > 0) & (y > 0) & (x < there.far.shape[1]) & (y < there.far.shape[0]) & (along > 1)
+            i, j = (np.where(some, v, 0).astype(int) for v in (y, x))
+            step = (np.log(np.maximum(along, 1)) - there.far[i, j] - parallax.MORE[0]) / np.diff(parallax.MORE[:2])
+            low = np.floor(step).astype(int)
+            some &= (there.kind[i, j] == kind) & (low >= 0) & (low < len(votes) - 1)
+            low, i, j, part = low[some], i[some], j[some], (step - low)[some]
+            told = np.zeros(len(far), np.float32)
+            told[some] = weight * (votes[low, i, j] * (1 - part) + votes[low + 1, i, j] * part)
+            all_[stands] += told
+    return out / much
+
+
 def _agreed(looks: Sequence[Look], frame: int, others: Iterable[int] = (-6, -4, -2, 2, 4, 6)) -> np.ndarray:
     """What to add to the logarithm of the distances in one frame, so that what stands is where the frames around
     it see it too."""
@@ -1097,15 +1126,15 @@ def _tables(given: Given, steady: Steady, parts: int) -> tuple[np.ndarray, np.nd
         near = (1 - np.abs(np.arange(FRAMES) - f) / 7).clip(0, 1).astype(np.float32)
         tables.append(parallax.settled(*(np.tensordot(near / near.sum(), v, 1) for v in votes)))
     slope = Ring(given.scene, 0, COARSE).slope
+    feet = [parallax.feet(v.far, v.kind > 0, v.off, slope) for v in small]
 
     def placed(f: int) -> np.ndarray:
-        far, off, kind, _ = small[f]
-        stands = kind > 0
-        usual, foot = parallax.told(tables[f], far, stands), parallax.feet(far, stands, off, slope)
-        more = parallax.placed(far, kind, own[f], usual, foot)
-        return np.stack([np.where(stands, far, np.nan), more]).astype(np.float16)
+        far, _, kind, _ = small[f]
+        usual = parallax.told(tables[f], far, kind > 0)
+        more = parallax.placed(far, kind, _together(given, small, own, feet, f), usual)
+        return np.stack([np.where(kind > 0, far, np.nan), more]).astype(np.float16)
 
-    return np.stack(tables), np.stack(list(map(placed, frames)))
+    return np.stack(tables), np.stack(list(_each(placed, frames, parts)))
 
 
 def steadied(given: Given, parts: int = 1) -> tuple[Steady, list[Look]]:

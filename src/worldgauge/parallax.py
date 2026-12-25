@@ -155,26 +155,40 @@ def _highest(good: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def feet(far: np.ndarray, stands: np.ndarray, off: np.ndarray, slope: np.ndarray) -> np.ndarray:
-    """How much further away than the network says something stands, told by the ground right below it, or not a
-    number. `slope` is by how much the camera looks up in every row."""
+    """How much further away than the network says something stands, told by the ground right below it, and how far
+    off that may be, or not a number. `slope` is by how much the camera looks up in every row: far away the ground
+    of a single row is long, and where in it something stands cannot be seen."""
     lies, foot = np.isfinite(off), np.zeros(far.shape, bool)
     foot[4:-4] = stands[4:-4] & stands[:-8] & ~stands[5:-3] & lies[6:-2] & lies[7:-1]
-    (y, x), down = np.nonzero(foot), np.log(np.maximum(-slope, 0.004))
-    ground = far[y + 3, x] + off[y + 3, x] + down[y + 3] - down[y]  # it goes on to the foot
-    out = np.full(far.shape, np.nan, np.float32)
-    out[y - 2, x] = np.where(ground < np.log(60), ground - far[y - 2, x], np.nan)  # right at it nothing is sure
+    (y, x), down = np.nonzero(foot), np.maximum(-slope, 0.004)
+    row = np.gradient(down)
+    # The ground goes on to the foot, which is the lower edge of its pixel.
+    ground = far[y + 3, x] + off[y + 3, x] + np.log(down[y + 3] / (down + row / 2)[y])
+    out = np.full((2, *far.shape), np.nan, np.float32)
+    told = np.stack([ground - far[y - 2, x], np.hypot(0.1, row[y] / down[y])])  # right at it nothing is sure
+    out[:, y - 2, x] = np.where(ground < np.log(60), told, np.nan)
     return out
 
 
-def placed(far: np.ndarray, kind: np.ndarray, own: np.ndarray, usual: np.ndarray, foot: np.ndarray) -> np.ndarray:
-    """What to add to the distances of what stands in a small picture. Each piece goes by its `own` votes, a little
-    by what is `usual` there, and by where its feet are."""
+def standing(far: np.ndarray, kind: np.ndarray, own: np.ndarray, foot: np.ndarray) -> np.ndarray:
+    """The votes of each piece (`own`) and of the ground where its feet are, for every pixel of a small picture."""
+    pieces, stands = Pieces(far, kind), kind > 0
+    many, (told, loose) = np.maximum(pieces.sums(np.ones(stands.sum())), 1e-6), foot[:, stands]
+    out = np.zeros((len(MORE), *far.shape), np.float32)
+    for more, votes_, all_ in zip(MORE, own, out, strict=True):
+        ground = np.nan_to_num(np.exp(-(((told - more) / loose) ** 2)))
+        all_[stands] = pieces.back((votes_ + FEET * pieces.sums(ground)) / many)
+    return out
+
+
+def placed(far: np.ndarray, kind: np.ndarray, votes_: np.ndarray, usual: np.ndarray) -> np.ndarray:
+    """What to add to the distances of what stands in a small picture. Each piece goes as a whole by the votes for
+    its pixels, and a little by what is `usual` there."""
     pieces, stands, good = Pieces(far, kind), kind > 0, []
-    many = np.maximum(pieces.sums(np.ones(len(usual))), 1e-6)
-    for more, votes_ in zip(MORE, own, strict=True):
-        ground = np.nan_to_num(np.exp(-(((foot[stands] - more) / 0.1) ** 2)))
+    many = np.maximum(pieces.sums(np.ones(len(usual))), 30)  # for a few pixels it counts less
+    for more, all_ in zip(MORE, votes_, strict=True):
         as_usual = np.exp(-(((usual - more) / 0.2) ** 2))
-        good.append(votes_ + USUAL * pieces.sums(as_usual) / many + FEET * pieces.sums(ground))
+        good.append(pieces.sums(all_[stands]) + USUAL * pieces.sums(as_usual) / many)
     out = np.zeros(far.shape, np.float32)
     out[stands] = pieces.back(_highest(np.stack(good))[0])
     return out
