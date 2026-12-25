@@ -100,8 +100,10 @@ jobs:
       - run: OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --no-sync worldgauge lift $VIDEO --given given --painter lama.onnx --parts "$(nproc)" --out out
       - run: |
           for which in inside behind; do uv run rebuild/film.py out/$which out/views/$which "$STREET.$which.film" --moving; done
-          mkdir -p look && for f in 000 010 020 030 040 050 060 070 080 090 100 110 120; do cp out/behind/$f.jpg look/; done; cp out/inside/060.jpg look/inside-060.jpg
+          mkdir -p look && for f in 000 010 020 030 040 050 060 070 080 090 100 110 120; do cp out/behind/$f.jpg look/; done; cp out/inside/060.jpg look/inside-060.jpg; cp out/views/behind/small/060.png look/small-060.png
       - uses: actions/upload-artifact@v7
         with: { name: "films-${{ matrix.street }}", path: "*.film", retention-days: 14 }
       - uses: actions/upload-artifact@v7
         with: { name: "look-${{ matrix.street }}", path: look, retention-days: 14 }
+      - uses: actions/upload-artifact@v7
+        with: { name: "lifted-${{ matrix.street }}", path: out, retention-days: 14 }
