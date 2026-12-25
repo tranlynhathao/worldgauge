@@ -112,6 +112,20 @@ class Wood(Lane):
         return away, colour, np.where(what == WALL, PALM, what)
 
 
+class Hedge(Lane):
+    """Behind the parked car stands a trunk, and far behind it lies a hedge along the whole wall."""
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
+        away, colour, what = super().cast(eye, rays, frame, *how, **more)
+        for x, wide, high, dark in ((40, np.inf, 5, (30, 60, 25)), (19.5, 0.3, 9, (30, 28, 15))):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                to = np.where(rays[:, 0] > 0, (x - eye[0]) / rays[:, 0], np.inf)
+                _, y, z = (eye + rays * to[:, None]).T
+                tree = (to < away) & (np.abs(y - 4) < wide) & (z > 0) & (z < high)
+            away[tree], colour[tree], what[tree] = to[tree], dark, PALM
+        return away, colour, what
+
+
 class Frames:
     """The frames of the video, painted when they are asked for. `light` makes some of them darker."""
 
@@ -289,10 +303,32 @@ def test_a_thick_trunk_beside_somebody_is_no_wood(small):
         assert np.exp(view.far[trunk]).max() < 25, frame
 
 
-def test_a_wood_that_is_too_close_in_one_frame_stands_where_the_others_have_it(small):
-    """And where the ground below it ends, or the far bank of a river would jump up and down."""
-    lane, seems = Wood(), cycle(10 * (1,) + (0.5,) + 2 * (1,))
-    given = filmed(lane, Frames(lane), lambda away, what: np.where(what == PALM, away * next(seems), away))
+def test_a_trunk_before_a_hedge_stays_whole(small):
+    """The hedge lies as a wood does, and nobody sees that the trunk has its foot much closer, but it goes on."""
+    lane = Hedge()
+    given = filmed(lane, Frames(lane))
+    steady, _ = lift.steadied(given)
+    for frame in (6, 9, 12):
+        view = lift.look(given, frame, steady)
+        away, _, what = lane.cast(lane.camera_pose(frame)[:3, 3], view.ring.rays.reshape(-1, 3), frame)
+        away, tree = away.reshape(view.far.shape), (what == PALM).reshape(view.far.shape)
+        trunk = tree & (away < 25)
+        trunk &= inner(trunk) & view.known & (view.what == lift.TREE)
+        assert trunk.any(1).sum() > 60 and tree.sum(1).max() > 200
+        assert np.abs(view.far - np.log(away))[trunk].max() < 0.2, frame
+
+
+@pytest.mark.parametrize("water", [1, 0.6])
+def test_a_wood_that_is_too_close_in_one_frame_stands_where_the_others_have_it(small, water):
+    """And where the ground below it ends, or the far bank of a river would jump up and down. No beam comes back
+    from water: in that frame it may be too close as well."""
+    lane, seems = Wood(), cycle(10 * ((1, 1),) + ((0.5, water),) + 2 * ((1, 1),))
+
+    def closer(away, what):
+        wood, ground = next(seems)
+        return away * np.where(what == PALM, wood, np.where((what == ROAD) & (away > 20), ground, 1))
+
+    given = filmed(lane, Frames(lane), closer)
     steady, _ = lift.steadied(given)
     view = lift.look(given, 10, steady)
     away, _, what = lane.cast(lane.camera_pose(10)[:3, 3], view.ring.rays.reshape(-1, 3), 10)
