@@ -390,6 +390,26 @@ def test_a_wood_that_is_too_close_in_one_frame_stands_where_the_others_have_it(s
     assert np.quantile(np.abs(view.far - np.log(away).reshape(view.far.shape))[wood], 0.95) < 0.15
 
 
+def test_a_house_stands_where_most_of_the_frames_around_have_it(small):
+    """One of them alone may put it elsewhere, and it would jump there and back."""
+    lane = Beside()
+    given = SimpleNamespace(scene=lane)
+    placed, kinds, true = [], [], []
+    for frame in range(COUNT):
+        ring = lift.Ring(lane, frame, lift.COARSE)
+        away, _, what = lane.cast(ring.eye, ring.rays.reshape(-1, 3), frame)
+        away, what = (v.reshape(ring.x.shape) for v in (away, what))
+        house = (what == WALL) & (away < 44)
+        off = {4: 0.4, 5: 0.4, 9: -0.3}.get(frame, 0.02 * (-1) ** frame)
+        true.append(np.where(house, np.log(away), np.nan))
+        placed.append(np.stack([true[-1], np.where(house, off, 0)]))
+        kinds.append(np.where(house, lift.BUILT, 0))
+    for frame in (4, 5, 6, 9):
+        house = inner(kinds[frame]) & (kinds[frame] > 0)
+        more = lift._as_most(given, np.stack(placed), kinds, frame)[house]
+        assert house.sum() > 300 and np.quantile(np.abs(more), 0.9) < 0.05
+
+
 def test_a_single_place_that_others_see_closer_does_not_count(small):
     """Along the edge of a hedge the frames do not agree on where it ends, and it would fall apart into dots."""
     ring = lift.Ring(Lane(), 10, 4)
@@ -524,6 +544,33 @@ def test_no_gap_opens_below_what_stands_on_ground_that_was_not_measured(small):
         seems, down = (lift.LIFT * lift.FOCAL / v for v in (np.exp(view.far), true))
         wide = (seems - down)[y + 4, x] - (seems - down)[y - 4, x]
         assert len(y) > 400 and np.quantile(wide, 0.98) < 0.3 and np.median(wide) > -0.6
+
+
+def test_the_ground_reaches_the_foot_of_a_house_that_turned_out_further_away():
+    """The network sees no step there. Where it does, as at the edge of a terrace, the ground ends."""
+    high, wide, foot = 120, 80, 60
+    slope = -(np.arange(high) - 30) / 400
+    away = np.where(slope < 0, 1.5 / np.maximum(-slope, 1e-3), 100)[:, None] * np.ones(wide)
+    stands = np.arange(high)[:, None] * np.ones(wide) < foot
+    said = np.log(np.where(stands, away[foot - 1], away))
+    far, measured = said + 0.25 * stands, ~stands
+    more = lift._up_to(far, said, stands, measured, slope, 0.25)
+    gap = lift.LIFT * lift.FOCAL / 4 * (np.exp(-far - more)[foot] - np.exp(-far)[foot - 1])
+    assert np.abs(gap).max() < 0.3 and not more[stands].any() and np.abs(more[foot + 12 :]).max() < 0.01
+    assert not lift._up_to(far, said + 0.5 * stands, stands, measured, slope, 0.25).any()
+
+
+@pytest.mark.parametrize(("above", "below"), [(lift.TREE, lift.BUILT), (lift.BUILT, lift.TREE)])
+def test_nothing_opens_between_two_things_that_the_network_sees_side_by_side(above, below):
+    """A hedge grows right behind a low wall, but the drive past it tells that it is a bit further away."""
+    size, upper = lift.LIFT * lift.FOCAL / lift.COARSE, np.arange(200)[:, None] * np.ones(60) < 100
+    kind = np.where(upper, above, below)
+    for step, gap in (0, 0), (0.5, 16 * (1 - np.exp(-0.3))):  # where the network sees a step too there is one
+        view = lift.Glance(np.log(size / 16) + step * upper, None, kind, None)
+        placed = np.stack([view.far, (0.3 - step) * upper])
+        moved = size * np.exp(-placed.sum(0) - lift._unbroken(view, placed))
+        opens = moved[1:] - moved[:-1]
+        assert abs(opens.max(0) - gap).max() < 1.2 and np.abs(opens[:80]).max() < 0.1
 
 
 def test_a_gap_is_as_deep_as_what_lies_behind_it():

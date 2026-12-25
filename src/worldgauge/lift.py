@@ -44,6 +44,7 @@ STEPS = np.arange(np.log(4), np.log(150), 0.2)  # distances as the network gives
 EVERY = 8  # in one of so many frames a network paints what no frame shows, and the others take it from there
 SMALL = 4  # pixels to one of the small pictures that a film carries below its own
 FADES = 0.25  # the slope over which a reflection on the road fades towards the camera
+AGREE = (*range(-6, 0), *range(1, 7))  # the frames around one that have to agree on where things stand
 THICK = 0.1  # the network misses a larger share of the road than this only in thick fog and where it mirrors
 
 GROUND, SKY, TREE, BUILT, THIN, PERSON, VEHICLE, UNKNOWN = range(8)
@@ -645,21 +646,46 @@ def _missed(off: np.ndarray, measured: np.ndarray) -> np.ndarray:
     return spread(np.where(foot, off, 0)[..., None], foot[..., None].astype(np.float32))[..., 0]
 
 
+def _feet(said, stands, ground, below: np.ndarray, slope: np.ndarray, px: float) -> tuple[np.ndarray, ...]:
+    """Where something stands on some of the ground, with ground (`below`) further down too: its lowest pixels and
+    a row well inside it. Not where the network sees a step: the one hides the foot of the other, or hangs in front
+    of it."""
+    y, x = np.nonzero(stands[:-1] & ground[1:])
+    reach, down = max(1, round(8 * px)), np.maximum(-slope, 0.004)
+    high, low = np.maximum(y - reach, 0), np.minimum(y + 1 + reach, len(said) - 1)
+    step, even = said[high, x] - said[low, x], np.log(down[low] / down[y + 1])
+    foot = stands[high, x] & below[low, x] & (step > -2 * STEP) & (step < even + 2 * STEP)
+    return y[foot], x[foot], high[foot]
+
+
+def _up_to(far, said, stands, measured: np.ndarray, slope: np.ndarray, px: float) -> np.ndarray:
+    """What to add to the distances of the measured ground, so that it reaches the foot of what stands on it even
+    if the drive tells that this is further away: what is painted does not always pass by as fast as the ground
+    beside it. Only the last bit of the ground is drawn longer, and no gap opens there."""
+    from scipy import ndimage
+
+    more, known = np.zeros_like(far), np.zeros(far.shape, bool)
+    y, x, high = _feet(said, stands, measured, measured, slope, px)
+    if not len(y):
+        return more
+    more[y + 1, x], known[y + 1, x] = np.maximum(far[high, x] - far[y + 1, x], 0), True
+    away = ndimage.distance_transform_edt(~known)
+    more = spread(more[..., None], known[..., None].astype(np.float32))[..., 0]
+    torn = LIFT * FOCAL * px * (np.exp(-far) - np.exp(-far - more))
+    share = (1 - away / np.maximum(2 * torn, 12 * px)).clip(0, 1)
+    return np.where(measured, more * share**2 * (3 - 2 * share), 0).astype(np.float32)
+
+
 def _as_far_as(far, said, off, rest, stands, true, slope: np.ndarray, px: float) -> np.ndarray:
     """How far the network is off for the ground that was not measured (`rest`). What stands on it, like a boat on
     the water, was placed by itself (`far`): from where the ground was measured (`true`, or not a number) to there
     it goes over evenly from the one (`off`) to the other, or a gap would open below the boat."""
     from scipy import ndimage
 
-    (y, x), measured = np.nonzero(rest[1:] & stands[:-1]), np.isfinite(true)
-    reach, down = max(1, round(8 * px)), np.maximum(-slope, 0.004)
-    above, below = np.maximum(y - reach, 0), np.minimum(y + 1 + reach, len(far) - 1)
-    # Where the network sees a step the one hides the foot of the other, or hangs in front of it.
-    step, even = said[above, x] - said[below, x], np.log(down[below] / down[y + 1])
-    foot = stands[above, x] & (rest | measured)[below, x] & (step > -2 * STEP) & (step < even + 2 * STEP)
-    if not foot.any():
+    measured = np.isfinite(true)
+    y, x, _ = _feet(said, stands, rest, rest | measured, slope, px)
+    if not len(y):
         return off
-    y, x = y[foot], x[foot]
     # But no ground is closer than what is seen of it below: that is fog, which the network takes for near.
     far = np.fmax(far[y, x], np.fmax.accumulate(true[::-1], 0)[::-1][y + 1, x] - STEP)
     more, known = np.zeros_like(said), np.zeros(said.shape, bool)
@@ -731,6 +757,7 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
         lies = np.where(measured, true, np.nan)
         far[rest] = (said + _as_far_as(far, said, off, rest, stands, lies, ring.slope, px))[rest]
     far[measured] = true[measured]
+    far += _up_to(far, said, np.isin(what, (TREE, BUILT)), measured, ring.slope, px)
     pairs = given.owners[frame].astype(int) * 8 + GROUPS[given.names[frame]]
     group = np.bincount(pairs.ravel(), minlength=2048).reshape(256, 8).argmax(1)
     group[0] = UNKNOWN
@@ -937,14 +964,67 @@ def _together(
     return out / much
 
 
-def _agreed(looks: Sequence[Look], frame: int, others: Iterable[int] = (-6, -4, -2, 2, 4, 6)) -> np.ndarray:
+def _as_most(given: Given, placed: np.ndarray, kinds: Sequence[np.ndarray], frame: int) -> np.ndarray:
+    """What to add to the distances of trees and buildings in one frame, so that they are where most of the frames
+    around have them. A frame alone may put a wall elsewhere, and in the film it would jump there and back."""
+    (far, more), ring = placed[frame].astype(np.float32), Ring(given.scene, frame, COARSE)
+    stands = np.isfinite(far)
+    place = ring.eye + ring.rays[stands] * np.exp((far + more)[stands])[:, None]
+    told, much = [np.zeros(len(place), np.float32)], [np.ones(len(place), np.float32)]
+    for k in AGREE:
+        if not 0 <= (f := frame + k) < len(placed):
+            continue
+        x, y, along = seen(Ring(given.scene, f, COARSE), place)
+        inside = (x > 0) & (y > 0) & (x < far.shape[1]) & (y < far.shape[0]) & (along > 1)
+        i, j = (np.where(inside, v, 0).astype(int) for v in (y, x))
+        same = inside & (kinds[f][i, j] == kinds[frame][stands])
+        there = placed[f][:, i, j].astype(np.float32).sum(0) - np.log(np.maximum(along, 1))
+        told.append(np.where(same, there, np.inf).astype(np.float32))
+        much.append(np.where(same, np.float32(1 - abs(k) / (AGREE[-1] + 1)), 0))
+    told, much = np.stack(told), np.stack(much)
+    order = told.argsort(0)
+    share = np.take_along_axis(much, order, 0).cumsum(0) / much.sum(0)
+    out = more.copy()
+    out[stands] += np.take_along_axis(np.take_along_axis(told, order, 0), (share < 0.5).sum(0)[None], 0)[0]
+    return out
+
+
+def _unbroken(view: Glance, placed: np.ndarray) -> np.ndarray:
+    """What to add to the distances of trees and buildings as they were `placed`, so that nothing opens between two
+    of them where the network sees no step, though the upper one turned out to be further away: what lies between
+    them no frame ever shows. The last bit of the upper one is drawn longer, or of a hedge below a wall."""
+    (high, wide), size, columns = view.far.shape, LIFT * FOCAL / COARSE, np.arange(view.far.shape[1])
+    kind, far = view.kind, np.where(view.kind > 0, placed.sum(0), 9)
+    move = size * np.exp(-far)  # by how many cells each is drawn further down, seen from above
+    up, down = (np.zeros((high, wide), np.float32) for _ in range(2))
+    both = (kind[1:] > 0) & (kind[:-1] > 0)
+    border = both & ((kind[1:] != kind[:-1]) | (np.abs(far[1:] - far[:-1]) > 0.05))
+    hedge = border & (kind[1:] == TREE) & (kind[:-1] == BUILT)
+    for y in range(high - 4, 1, -1):
+        touches = 2 - np.abs(view.far[y - 2] - view.far[y + 3]) / STEP
+        touches = touches.clip(0, 1) * (kind[y - 2] > 0) * (kind[y + 3] > 0)
+        gap = np.maximum(move[y + 1] + up[y + 1] - move[y], 0) * touches
+        up[y] = np.where(border[y], gap * ~hedge[y], np.maximum(up[y + 1] - 0.5, 0) * both[y])
+        down[y + 1] = gap * hedge[y]
+    for y in range(1, high):
+        down[y] = np.maximum(down[y], (down[y - 1] - 0.5) * (both[y - 1] & ~border[y - 1]))
+    more = up - np.minimum(down, 0.7 * move)
+    total, much = np.zeros_like(more), np.full(more.shape, 1e-6, np.float32)
+    for k in range(-3, 4):
+        i = (columns + k).clip(0, wide - 1)
+        same = (kind[:, i] == kind) & (np.abs(far[:, i] - far) < 0.1)
+        total, much = total + same * more[:, i], much + same
+    return np.where(kind > 0, -np.log1p(total / much / move), 0).astype(np.float32)
+
+
+def _agreed(looks: Sequence[Look], frame: int) -> np.ndarray:
     """What to add to the logarithm of the distances in one frame, so that what stands is where the frames around
     it see it too."""
     here = looks[frame]
     stands = np.isin(here.what, STANDING) & here.known
     place = here.ring.eye + here.ring.rays[stands] * np.exp(here.far[stands])[:, None]
     total, much = np.zeros(len(place), np.float32), np.ones(len(place), np.float32)
-    for k in others:
+    for k in AGREE:
         if not 0 <= frame + k < len(looks):
             continue
         other = looks[frame + k]
@@ -954,7 +1034,7 @@ def _agreed(looks: Sequence[Look], frame: int, others: Iterable[int] = (-6, -4, 
         off = other.far[j, i] - np.log(np.maximum(along, 0.1))
         counts = inside & np.isin(other.what[j, i], STANDING) & (np.abs(off) < 0.25)
         counts &= (other.what[j, i] == THIN) == (here.what[stands] == THIN)
-        weight = np.where(counts, np.float32(1 - abs(k) / 9), 0)
+        weight = np.where(counts, np.float32(1 - abs(k) / (AGREE[-1] + 1)), 0)
         total += weight * np.nan_to_num(off, posinf=0, neginf=0)
         much += weight
     out = np.zeros(here.far.shape, np.float32)
@@ -1182,7 +1262,11 @@ def _tables(given: Given, steady: Steady, parts: int) -> tuple[np.ndarray, np.nd
         more = parallax.placed(far, kind, _together(given, small, own, feet, f), usual)
         return np.stack([np.where(kind > 0, far, np.nan), more]).astype(np.float16)
 
-    return np.stack(tables), np.stack(list(_each(placed, frames, parts)))
+    found = np.stack(list(_each(placed, frames, parts)))
+    kinds = [v.kind for v in small]
+    found[:, 1] = np.stack(list(_each(lambda f: _as_most(given, found, kinds, f), frames, parts)))
+    found[:, 1] += np.stack([_unbroken(*v) for v in zip(small, found.astype(np.float32), strict=True)])
+    return np.stack(tables), found
 
 
 def steadied(given: Given, parts: int = 1) -> tuple[Steady, list[Look]]:
