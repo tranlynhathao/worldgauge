@@ -254,13 +254,12 @@ def test_a_film_comes_with_what_the_viewer_needs(small, drive, tmp_path):
     lift.write(memory.given, Flat(), tmp_path, frames=(7, 8))
     for name, up, top in (("inside", 0, 0.8), ("behind", lift.LIFT, 0.375)):
         about = json.loads((tmp_path / "views" / name / "views.json").read_text())
-        assert about["map"] == [68, 39] and about["small"] == 4
+        assert about["small"] == 4
         np.testing.assert_allclose(about["round"], [lift.SIDE, top, top - 312 / lift.FOCAL], atol=1e-5)
         assert [one["at"] for one in about["pictures"]] == [7, 8]
         stood = np.array([one["stood"] for one in about["pictures"]]).reshape(2, 4, 3)
         np.testing.assert_allclose(stood[:, 0], [[7 * STEP, 0, up], [8 * STEP, 0, up]], atol=1e-5)
         np.testing.assert_allclose(stood[0, 1:], [[0, -1, 0], [0, 0, 1], [1, 0, 0]], atol=1e-5)
-        assert (tmp_path / "views" / name / "far.bin").stat().st_size == 2 * 68 * 39
         picture, few = (
             np.asarray(Image.open(tmp_path / part)) for part in (f"{name}/008.jpg", f"views/{name}/small/008.png")
         )
@@ -274,16 +273,14 @@ def test_a_film_comes_with_what_the_viewer_needs(small, drive, tmp_path):
 
 
 def test_a_distance_is_coded_in_even_steps():
-    away = np.repeat([1.0, 20, 400, 400, 5], 8)[None].repeat(16, 0)
-    away[:8, 36:] = 9  # the edge of something
-    sky = np.zeros(away.shape, bool)
-    sky[:, 24:32] = True
-    code = lift.coded(np.log(away), sky)
-    middle = round(1 + 254 * np.log(20) / np.log(400))
-    assert code.tolist() == [
-        [1, middle, 254, 255, 0],
-        [1, middle, 254, 255, round(1 + 254 * np.log(5) / np.log(400))],
-    ]
+    away = np.full((lift.HIGH, lift.WIDE), 1.0)
+    away[:, 40:80], away[:, 80:120], away[:, 120:160], away[:, 160:] = 20, 400, 900, 5
+    kind = np.full(away.shape, lift.GROUND)
+    kind[:, 100:120] = lift.SKY
+    code = lift.strip(np.log(away), kind, np.ones(away.shape))[:, : lift.WIDE // lift.SMALL]
+    middle, near = (round(1 + 254 * np.log(d) / np.log(400)) for d in (20, 5))
+    assert (code == code[0]).all()
+    assert code[0, 2::5][:9].tolist() == [1, 1, middle, middle, 254, 255, 254, 254, near]
 
 
 def test_the_bonnet_is_what_stays_while_the_street_goes_by():

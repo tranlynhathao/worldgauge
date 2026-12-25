@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Worldgauge</title>
-<meta name="description" content="Drive through streets that a world model made up, rebuilt in 3D, and see which road users it left out.">
+<meta name="description" content="Drive through videos that NVIDIA Cosmos made up after real drives, and see which road users they leave out.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="app.css">
@@ -16,7 +16,7 @@
     <div id="tags"></div>
     <header>
       <h1>Worldgauge</h1>
-      <p>Self-driving cars also learn from videos that an AI made up. NVIDIA Cosmos drew this one after a real drive. Here it is rebuilt in 3D and checked against that drive: whoever is red should be there and is not.</p>
+      <p>NVIDIA’s AI Cosmos drew this video after a real drive, to teach self-driving cars. On that drive a laser scanner measured everybody: whoever is red was there, and the video leaves them out.</p>
       <select id="street" aria-label="Street"></select>
     </header>
     <p id="wait" role="status">Loading the street</p>
@@ -38,14 +38,19 @@
     <div id="picture"><div id="video"></div><canvas id="marks" width="1280" height="704" aria-hidden="true"></canvas><span>The video Cosmos made</span></div>
     <p class="key"><span><i class="found"></i> found</span> <span><i class="partly"></i> at times</span> <span><i class="gone"></i> missing</span> <span><i class="either"></i> one of two missing</span> <span><i class="unclear">?</i> cannot be told</span></p>
     <p id="said" aria-live="polite"></p>
-    <figure id="moment" hidden><figcaption></figcaption><div id="seven" role="radiogroup" aria-label="The same moment in all seven videos"></div></figure>
+    <figure id="moment" hidden>
+      <figcaption></figcaption>
+      <div id="known"><button id="laser" type="button"><span></span>Laser</button><div><span role="img" aria-label="Their box in the plan that Cosmos was given"></span>Plan</div><p></p></div>
+      <figcaption></figcaption>
+      <div id="seven" role="radiogroup" aria-label="The same moment in all seven videos"></div>
+    </figure>
     <p id="more"></p>
     <figure id="proof" hidden><img width="484" height="240" alt="An empty place in the video, and the same place with a person pasted into it"><figcaption></figcaption></figure>
     <div id="table"><table><thead></thead><tbody></tbody></table></div>
     <footer>
       <p>Two AI models of different kinds look at every second frame in which a road user should be in plain view: D-FINE, which finds things, and OneFormer, which says what every pixel shows. Each figure is followed through the video and stands for one road user only, the one whose way it goes. Missing means that both see nobody there in at least three quarters of these frames. Where they disagree, where something is too faint to be sure of, or where a neighbour could be meant, it cannot be told.</p>
       <p>The judging is tested from both sides. Of 798 people who were only made up and mixed into the labels, it called 12 drawn. And of 725 people pasted into the places where somebody is missing, the two models saw 98 %.</p>
-      <p>Videos, labels and LiDAR: <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicle-Cosmos-Drive-Dreams">Cosmos-Drive-Dreams</a>, NVIDIA, CC BY 4.0. The videos are compressed further here. The 3D streets start from <a href="https://github.com/NVIDIA/instant-nurec">Instant NuRec</a>, and their finest lines are a guess by <a href="https://github.com/xinntao/Real-ESRGAN">Real-ESRGAN</a>. From behind the car and from its sides, <a href="https://github.com/NVIDIA/harmonizer">Harmonizer</a> repairs what the video never showed well, which is a guess too. Seen from above, the street is the real one: its map, and the road, houses and trees as the LiDAR of the drive measured them, with a hint of the colours in which the video paints the road. Where the missing people are, how tall they are and how fast they go is known, but not what they looked like: they are ready-made ones from <a href="https://github.com/microsoft/Microsoft-Rocketbox">Microsoft Rocketbox</a>, © 2020 Microsoft, MIT. The car that films is simplified from <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept">Car Concept</a> by Eric Chadwick, © 2024 Darmstadt Graphics Group, CC BY 4.0. Built on NVIDIA Cosmos.</p>
+      <p>Videos, labels and LiDAR: <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicle-Cosmos-Drive-Dreams">Cosmos-Drive-Dreams</a>, NVIDIA, CC BY 4.0. The videos are compressed further here, and the finest lines of the large picture are a guess by <a href="https://github.com/xinntao/Real-ESRGAN">Real-ESRGAN</a>. From behind the car it is still the video, as a camera 60 cm higher would have seen it. <a href="https://github.com/ByteDance-Seed/depth-anything-3">Depth Anything 3</a>, corrected by the LiDAR, tells how far away everything is, and <a href="https://github.com/tue-mps/eomt">EoMT</a> what it is. What only the higher camera sees comes from other frames, and <a href="https://github.com/advimman/lama">LaMa</a> paints the rest, which is a guess too. The silver car is drawn into it. A browser that cannot play these films gets a street in 3D, which starts from <a href="https://github.com/NVIDIA/instant-nurec">Instant NuRec</a>. In <i>Real drive</i> and from above, the street is the real one: its map, and the road, houses and trees as the LiDAR of the drive measured them, with a hint of the colours in which the video paints the road. Where the missing people are, how tall they are and how fast they go is known, but not what they looked like: they are ready-made ones from <a href="https://github.com/microsoft/Microsoft-Rocketbox">Microsoft Rocketbox</a>, © 2020 Microsoft, MIT. The car that films is simplified from <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept">Car Concept</a> by Eric Chadwick, © 2024 Darmstadt Graphics Group, CC BY 4.0. Built on NVIDIA Cosmos.</p>
       <p><a href="https://github.com/tranlynhathao/worldgauge">Code and measurements on GitHub</a></p>
     </footer>
   </aside>

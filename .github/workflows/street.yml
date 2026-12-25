@@ -142,7 +142,7 @@ jobs:
         env: { OMP_NUM_THREADS: 1, OPENBLAS_NUM_THREADS: 1 }
       - run: |
           mkdir films
-          for from in inside behind; do uv run rebuild/film.py lifted/$from lifted/views/$from "films/$STREET.$from.film" --moving; done
+          for from in inside behind; do uv run rebuild/film.py lifted/$from lifted/views/$from "films/$STREET.$from.film"; done
       - uses: actions/upload-artifact@v7
         with: { name: "films-${{ inputs.street }}", path: films, retention-days: 7 }
 

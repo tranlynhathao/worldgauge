@@ -1,6 +1,6 @@
-// The street from above. What a video shows of a street falls apart when it is seen from there, so this view is drawn from
-// what the real drive knows: its map, and the road, the houses and the trees as its laser scanner measured them. On top
-// lies the road as the video paints it, and everybody who should be there.
+// The street of the real drive: its map, and the road, the houses, the trees and everybody on the road as its laser scanner
+// measured them. It is also what one sees from above, where the picture of a video falls apart. There the road as the video
+// paints it lies on top, and figures and plain cars stand where somebody should be.
 
 import { FAR } from './street.js';
 import { body } from './shapes.js';
@@ -41,14 +41,19 @@ void main() {
 
 // What the laser scanner measured of houses, trees and all else that stands still.
 const POINT = [`#version 300 es
-precision highp float; precision highp sampler2D; layout(location=0) in vec3 spot; layout(location=1) in float bright; layout(location=2) in float high; ${PLACED} ${LAND} uniform vec3 low, lamp; uniform float grain; uniform int look; out vec3 colour; out float wide; ${HAZE} ${FAR}
+precision highp float; precision highp sampler2D; layout(location=0) in vec3 spot; layout(location=1) in float bright; layout(location=2) in float high; ${PLACED} ${LAND} uniform vec3 low, lamp; uniform float grain, apart; uniform int look; out vec3 colour; out float wide; ${HAZE} ${FAR}
 void main() {
-  vec3 place = low + spot*grain; float rim = land(place.xy).y, up = high*25.5; gl_Position = put(place); gl_PointSize = wide = clamp(.23*focal/gl_Position.w, 1.5, 22.); if (rim < .02) gl_Position = vec4(0, 0, 2, 1);
+  vec3 place = low + spot*grain; float rim = land(place.xy).y, up = high*25.5; gl_Position = put(place); gl_PointSize = wide = clamp(1.45*apart*focal/gl_Position.w, 1.5, 22.); if (rim < .02) gl_Position = vec4(0, 0, 2, 1);
   colour = mix(vec3(.2, .24, .3), vec3(.66, .73, .82), smoothstep(0., 9., up))*(.7 + .55*bright);
   if (look == 1) colour = far(distance(place, lamp))*(.7 + .5*bright); else if (look == 2) colour *= .6;
   colour = mix(HAZE, colour, rim);
 }`, `#version 300 es
 precision highp float; in vec3 colour; in float wide; out vec4 o; void main() { o = vec4(colour, wide < 2.5 ? 1. : 1. - smoothstep(.5 - 1./wide, .5, length(gl_PointCoord - .5))); }`];
+
+// What it measured of those on the road, where they are now: `rows` take a place from the frame of somebody's box to the street.
+const OWN = [`#version 300 es
+precision highp float; layout(location=0) in vec3 spot; layout(location=1) in float bright; ${PLACED} uniform vec4 rows[3], tint; uniform vec3 low; uniform float grain; out vec3 colour; out float wide;
+void main() { vec4 p = vec4(low + spot*grain, 1); gl_Position = put(vec3(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p))); gl_PointSize = wide = clamp(tint.a*focal/gl_Position.w, 2.5, 26.); colour = tint.rgb*(.5 + .7*bright); }`, POINT[1]];
 
 const LIT = `vec3 lit(vec3 c, vec3 n) { return c*(.5 + .42*max(dot(n, vec3(.36, .22, .91)), 0.) + .16*n.z); }`;
 // A car, a truck or a bus: one plain shape for each, as long, wide and high as its box.
@@ -90,8 +95,8 @@ const STANDS = [.42, .47, .54, 1, .5, .62, .74, 1, .95, .2, .17, 1, .95, .76, .2
 
 export class Chart {
   constructor(scene) {
-    const gl = this.gl = scene.gl; Object.assign(this, { scene, shown: 0, ready: false, flat: [], limbs: [], cars: { car: [], box: [] } });
-    for (const [name, source] of Object.entries({ GROUND, SHAPE, POINT, BODY, FIGURE, SHADE })) scene.programs[name] = scene.program(source);
+    const gl = this.gl = scene.gl; Object.assign(this, { scene, shown: 0, ready: false, flat: [], limbs: [], measured: [], cars: { car: [], box: [] } });
+    for (const [name, source] of Object.entries({ GROUND, SHAPE, POINT, OWN, BODY, FIGURE, SHADE })) scene.programs[name] = scene.program(source);
     const floats = (sizes, whole, fresh, array = gl.createVertexArray(), first = 0) => {   // a buffer of these floats, for every corner or for every copy
       const buffer = gl.createBuffer(); gl.bindVertexArray(array); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); let at = 0;
       sizes.forEach((n, i) => { gl.enableVertexAttribArray(first + i); gl.vertexAttribPointer(first + i, n, gl.FLOAT, false, whole*4, at); if (fresh) gl.vertexAttribDivisor(first + i, 1); at += n*4; }); return { array, buffer };
@@ -101,14 +106,16 @@ export class Chart {
     gl.bindVertexArray(null);
   }
 
-  /** Takes the chart of a street. `about` says what is in it, and everything is told from `origin`, where the car was at first. */
-  load({ corners, points, low, step, ground }, bytes, image, origin, way) {
-    const gl = this.gl, all = Object.values(corners).reduce((a, b) => a + b, 0), [columns, rows] = ground.size, count = all + points, raw = new Uint16Array(bytes, count*8, columns*rows), base = low.map((v, i) => v - origin[i]), at = ground.low.map((v, i) => v - origin[i]);
+  /** Takes the chart of a street. `about` says what is in it, and everything is told from `origin`, where the car was at first. `own` has the points on those who are on the road. */
+  load({ corners, points, low, step, ground }, bytes, image, origin, way, own, { low: least, step: fine }) {
+    const gl = this.gl, all = Object.values(corners).reduce((a, b) => a + b, 0), [columns, rows] = ground.size, count = all + points.reduce((sum, [n]) => sum + n, 0), raw = new Uint16Array(bytes, count*8, columns*rows), base = low.map((v, i) => v - origin[i]), at = ground.low.map((v, i) => v - origin[i]);
     const land = new Float32Array(columns*rows*2); this.heights = Float32Array.from(raw, v => base[2] + v*step);
     for (let i = 0; i < raw.length; i++) { const x = at[0] + (i%columns + .5)*ground.cell, y = at[1] + (Math.floor(i/columns) + .5)*ground.cell, far = Math.min(...way.map(p => Math.hypot(p[0] - x, p[1] - y))); land[2*i] = this.heights[i]; land[2*i + 1] = Math.min(1, Math.max(0, (68 - far)/16)); }
     const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(bytes, 0, count*8), gl.STATIC_DRAW);
     const array = from => { const one = gl.createVertexArray(); gl.bindVertexArray(one); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, false, 8, from); gl.enableVertexAttribArray(1); return one; };
-    this.map = array(0); gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_BYTE, 8, 6); this.cloud = array(all*8); gl.vertexAttribPointer(1, 1, gl.UNSIGNED_BYTE, true, 8, all*8 + 6); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.UNSIGNED_BYTE, true, 8, all*8 + 7); gl.bindVertexArray(null);
+    this.map = array(0); gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_BYTE, 8, 6); this.cloud = array(all*8); gl.vertexAttribPointer(1, 1, gl.UNSIGNED_BYTE, true, 8, all*8 + 6); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.UNSIGNED_BYTE, true, 8, all*8 + 7);
+    const others = gl.createBuffer(); this.own = gl.createVertexArray(); gl.bindVertexArray(this.own); gl.bindBuffer(gl.ARRAY_BUFFER, others); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(own), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, false, 8, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.UNSIGNED_BYTE, true, 8, 7);
+    this.ownAbout = { low: ['3fv', least], grain: ['1f', fine] }; gl.bindVertexArray(null);
     const smooth = (texture, small) => { gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, small); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); return texture; };
     this.land = smooth(this.scene.texture(gl.RG16F, columns, rows, gl.RG, gl.FLOAT, land), gl.LINEAR); this.road = smooth(this.scene.texture(gl.RGBA8, image.width, image.height, gl.RGBA, gl.UNSIGNED_BYTE, null), gl.LINEAR_MIPMAP_LINEAR);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image); gl.generateMipmap(gl.TEXTURE_2D); const sharp = gl.getExtension('EXT_texture_filter_anisotropic'); if (sharp) gl.texParameterf(gl.TEXTURE_2D, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8);
@@ -125,7 +132,7 @@ export class Chart {
 
   // ------------------------------------------------------------ what lies on the ground and who is on it, anew for every picture
 
-  begin() { this.level = null; this.flat = []; this.limbs = []; this.cars = { car: [], box: [] }; }
+  begin() { Object.assign(this, { level: null, flat: [], limbs: [], measured: [], cars: { car: [], box: [] } }); }
   /** Two lines on the ground with as many places, and what lies between them. Each colour is that of a pair of places. */
   between(left, right, tint, end = tint) {
     const put = ([x, y], k) => { const t = k/(left.length - 1); this.flat.push(x, y, this.ground(x, y) + .02, ...tint.map((v, i) => v + (end[i] - v)*t)); };
@@ -155,14 +162,16 @@ export class Chart {
   }
   person(limbs, tint) { for (const [a, b, r, s] of limbs) this.limbs.push(...a, r, ...b, s, ...tint); }
   vehicle(kind, base, heading, size, tint) { this.cars[kind].push(...base, ...heading, ...size, ...tint); }
+  /** So many of the points that were measured on somebody, from the one with this number on. `tint` is their colour and how wide they are, in metres. */
+  measure(pose, from, count, tint) { this.measured.push({ pose, from, count, tint }); }
 
   // ------------------------------------------------------------ the picture
 
-  /** Draws the chart over what is there, as strongly as it is `shown`. `streets` has the road as the video paints it, now and before the wave, and `more` draws the car. */
+  /** Draws the chart over what is there, as strongly as it is `shown`. The third are the streets with the road as the video paints it, now and before the wave, and `more` draws the car. */
   draw(camera, look, [now, before], wave, lamp, more) {
-    if (!this.ready || this.shown <= 0) return; const { gl, scene } = this, view = { ...camera, deep: DEEP }, fine = scene.smooth(), { width, height } = scene.canvas, { nothing } = scene, kind = ['1i', ['picture', 'depth', 'objects'].indexOf(look)];
+    if (!this.ready || this.shown <= 0) return; const { gl, scene } = this, view = { ...camera, deep: DEEP }, fine = scene.smooth(), { width, height } = scene.canvas, { nothing } = scene, kind = ['1i', Math.max(0, ['picture', 'depth', 'objects'].indexOf(look))];
     const about = { ...this.about, look: kind, lamp: ['3fv', lamp] }, plot = [0, 0, 1e-6, 1e-6], paint = { plot: now?.plot?.plot ?? ['4fv', plot], past: before?.plot?.plot ?? ['4fv', plot], front: ['4fv', wave ? [...wave.middle, wave.radius] : [0, 0, 0, -1]], paint: ['1f', look === 'picture' ? 1 : 0] };
-    const pictures = { laid: now?.laid ?? nothing, old: before?.laid ?? nothing }, tints = [...TINTS[look === 'picture' ? 'picture' : 'objects'], ...STANDS]; if (look === 'depth') for (let i = 0; i < 6; i++) tints[4*i + 3] *= i ? .55 : .9;
+    const pictures = { laid: now?.laid ?? nothing, old: before?.laid ?? nothing }, tints = [...TINTS[look === 'picture' || look === 'real' ? 'picture' : 'objects'], ...STANDS]; if (look === 'depth') for (let i = 0; i < 6; i++) tints[4*i + 3] *= i ? .55 : .9;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fine.many); gl.viewport(0, 0, width, height); gl.clearBufferfv(gl.COLOR, 0, [.032, .037, .047, 1]); gl.clearBufferfi(gl.DEPTH_STENCIL, 0, 1, 0); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.enable(gl.DEPTH_TEST);
     const lying = list => { gl.bindVertexArray(this.map); scene.use('SHAPE', view, { heights: this.land, ...pictures }, { ...about, ...paint, solid: ['1i', 0], 'tints[0]': ['4fv', tints] }); for (const { from, n } of list) gl.drawArrays(gl.TRIANGLES, from, n); };
     gl.depthRange(.1, 1); gl.depthFunc(gl.ALWAYS); gl.depthMask(false); lying(this.lying.filter(p => !p.kind));
@@ -170,12 +179,17 @@ export class Chart {
     gl.depthMask(false); lying(this.lying.filter(p => p.kind));
     if (this.flat.length) { gl.bindVertexArray(this.plates.array); gl.bindBuffer(gl.ARRAY_BUFFER, this.plates.buffer); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this.flat), gl.DYNAMIC_DRAW); scene.use('FACE', view); gl.drawArrays(gl.TRIANGLES, 0, this.flat.length/7); }
     gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
-    gl.bindVertexArray(this.cloud); scene.use('POINT', view, { heights: this.land }, about); gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.drawArrays(gl.POINTS, 0, this.points); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+    gl.bindVertexArray(this.cloud); scene.use('POINT', view, { heights: this.land }, about); gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); let from = 0;
+    for (const [n, apart] of this.points) { gl.uniform1f(scene.programs.POINT.at.apart, apart); gl.drawArrays(gl.POINTS, from, n); from += n; } gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     gl.bindVertexArray(this.map); scene.use('SHAPE', view, { heights: this.land, ...pictures }, { ...about, ...paint, solid: ['1i', 1], 'tints[0]': ['4fv', tints] }); for (const { from, n } of this.standing) gl.drawArrays(gl.TRIANGLES, from, n);
     gl.depthRange(0, .1);   // whoever is on the road is seen through trees and roofs
     for (const [kind, list] of Object.entries(this.cars)) if (list.length) { const shape = this.shapes[kind]; gl.bindVertexArray(shape.array); gl.bindBuffer(gl.ARRAY_BUFFER, shape.copies); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.DYNAMIC_DRAW); scene.use('BODY', view); gl.drawArraysInstanced(gl.TRIANGLES, 0, shape.count, list.length/12); }
     if (this.limbs.length) { gl.bindVertexArray(this.people.array); gl.bindBuffer(gl.ARRAY_BUFFER, this.people.buffer); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this.limbs), gl.DYNAMIC_DRAW); scene.use('FIGURE', view); gl.drawArraysInstanced(gl.TRIANGLES, 0, 240, this.limbs.length/12); }
-    more(view); gl.depthRange(0, 1); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.bindVertexArray(null);
+    if (this.measured.length) {
+      gl.bindVertexArray(this.own); scene.use('OWN', view, {}, this.ownAbout); gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); const { at } = scene.programs.OWN;
+      for (const { pose, from, count, tint } of this.measured) { gl.uniform4fv(at['rows[0]'], pose); gl.uniform4fv(at.tint, tint); gl.drawArrays(gl.POINTS, from, count); } gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+    }
+    gl.enable(gl.BLEND); more(view); gl.depthRange(0, 1); gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(null);
     scene.joined(fine, true); gl.bindFramebuffer(gl.FRAMEBUFFER, null); scene.use('SHADE', view, { picture: fine.picture, depth: fine.depth }, { amount: ['1f', this.shown], reach: ['1f', Math.max(1, 1.3*width/scene.canvas.clientWidth)] }); gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }

@@ -183,57 +183,88 @@ void main() {
   float n = min(texelFetch(before, ivec2(q), 0).a, still || t.w < .5 || t.y > .5*t.w ? most : min(most, 3.)); o = vec4(mix(h, c, 1./(n + 1.)), n + 1.);
 }`];
 
-// The finished picture: sharper (contrast adaptive sharpening, after AMD FidelityFX CAS), with a glow around lamps, and with the shade and the beams of the car.
+// The pictures of the films that show this very moment, up to four, `rises` metres higher than the camera. From left to right
+// they go by the angle, and from top to bottom by the slope, so a camera that goes up or down moves what it sees only along
+// the columns. Each picture takes the upper four fifths of a layer, and below it lie the small ones that tell what it shows.
+// While a wave runs, the first `fresh` ones show the new weather, inside of a `radius`, and the others the last one.
+const FILMS = `uniform sampler2DArray shots; uniform float layers[4], rises[4], shares[4], radius; uniform vec3 rounds[4]; uniform mat3 turns[4]; uniform int count, fresh;
+float close(float code) { return code > 248. ? 0. : exp((1. - code)/254.*5.9914645); }   // how near that is: 1 at 1 m, and 0 in the sky
+float told(vec2 on, int n) { vec2 half_ = vec2(2.5, 3.1)/vec2(textureSize(shots, 0).xy); return textureLod(shots, vec3(clamp(on.x, 0., 1.)/4., .8 + .2*clamp(on.y, half_.y, 1. - half_.y), layers[n]), 0.).r*255.; }
+// Where picture n shows what lies along a ray, from its upper left corner, and how near that is along the ground.
+vec3 reach(vec3 ray, int n) {
+  vec3 q = turns[n]*ray; vec2 on = vec2(.5 + atan(q.x, q.z)/2./rounds[n].x, (rounds[n].y - q.y/length(q.xz))/rounds[n].z); if (abs(rises[n]) < 1e-3) return vec3(on, close(told(on, n)));
+  float by = rises[n]/rounds[n].z, last = .4, over = 1.;   // from near to far, until something is there
+  for (int i = 1; i <= 20; i++) {
+    float k = .4*(1. - float(i)/20.), more = k - close(told(on + vec2(0, by*k), n));
+    if (more <= 0.) { k = mix(last, k, over/max(over - more, 1e-5)); on.y += by*k; break; } last = k; over = more;
+  }
+  return vec3(on, close(told(on, n)));
+}
+// How much a picture counts for what it shows there: nothing beyond its edges, and in a wave less and less across its front.
+// The sky changes with what is furthest, or lines would show where it meets something.
+float worth(vec3 on, int n) {
+  vec2 off = max(-on.xy, on.xy - 1.); float w = shares[n]*(1.002 - smoothstep(-.01, .001, max(off.x, off.y))); if (radius < 0.) return w;
+  float inside = 1. - smoothstep(.5, 1.5, 1./(max(on.z, 1./150.)*radius + 1e-6)); return w*(n < fresh ? inside : 1. - inside) + 1e-5;
+}`;
+
+// The same, coarser, for all that has to know what is where: the car, the people and the looks. What a place of a small
+// picture tells goes as far as the picture itself looks the same.
+const FILM = [AROUND[0], `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DArray; in vec2 at; layout(location=0) out vec4 o; layout(location=1) out vec4 place;
+uniform mat3 turn; uniform vec2 screen; uniform float focal; uniform sampler2D named; uniform int names; ${FILMS}
+void main() {
+  vec3 ray = vec3(at*screen/2./focal, 1)*turn, spot = vec3(.5, .5, 0); float most = -1.; int n = 0; for (int i = 0; i < count; i++) { vec3 on = reach(ray, i); float w = worth(on, i); if (w > most) { most = w; n = i; spot = on; } }
+  ivec2 size = textureSize(shots, 0).xy/ivec2(4, 5), low; vec2 on = clamp(spot.xy, 0., 1.), m = on*vec2(size) - .5, f = fract(m); low = ivec2(floor(m)); int layer = int(layers[n]);
+  o = vec4(textureLod(shots, vec3(on.x, .8*min(on.y, .998), layer), 0.).rgb, 1); vec4 sum = vec4(0); float all = 0.;
+  for (int i = 0; i < 4; i++) {
+    ivec2 k = ivec2(i & 1, i >> 1), c = clamp(low + k, ivec2(0), size - 1); vec3 off = texelFetch(shots, ivec3(4*c + 2, layer), 0).rgb - o.rgb; vec2 b = mix(1. - f, f, vec2(k)); c.y += 4*size.y;
+    float w = (b.x*b.y + .03)*exp(-40.*dot(off, off)) + 1e-4, there = close(texelFetch(shots, ivec3(c, layer), 0).r*255.);
+    sum += w*vec4(there > 0. ? 1. : 0., there, texelFetch(shots, ivec3(c.x + size.x, c.y, layer), 0).r, texelFetch(shots, ivec3(c.x + 2*size.x, c.y, layer), 0).r); all += w;
+  }
+  vec2 out_ = max(-spot.xy, spot.xy - 1.); place = vec4(0); if (sum.x < .5*all || max(out_.x, out_.y) > .002) return;
+  vec3 q = turns[n]*ray; float flat_ = length(q.xz), there = abs(rises[n]) < 1e-3 ? sum.y/sum.x : max(spot.z, 1e-3), person = sum.z/all, vehicle = sum.w/all, moves = max(person, vehicle); int thing = 0;
+  if (moves > .1) {   // who that is: whose box is there, as seen from the camera, and about as far away
+    float a = atan(q.x, q.z), slope = q.y/flat_, far = -log(there), least = .4; int kind = person > vehicle ? 1 : 2;
+    for (int i = 0; i < names; i++) {
+      vec4 box = texelFetch(named, ivec2(0, i), 0), more = texelFetch(named, ivec2(1, i), 0); if ((int(more.z) & kind) == 0 || a < box.x || slope < box.y || a > box.z || slope > box.w) continue;
+      float off = max(max(more.x - far, far - more.y), 0.) + .05*abs(a - .5*(box.x + box.z))/(box.z - box.x); if (off < least) { least = off; thing = int(more.w); }
+    }
+  }
+  place = vec4(there*flat_, 1. - moves, moves*float(thing), 1);
+}`];
+
+// The finished picture: that of the films, or the street in 3D made sharper (contrast adaptive sharpening, after AMD
+// FidelityFX CAS) with a glow around its lamps, and on it the shade and the beams of the car.
 const LAST = [AROUND[0], `#version 300 es
 precision highp float; precision highp sampler2D; precision highp sampler2DArray; in vec2 at; out vec4 o; uniform sampler2D picture, where; uniform mat3 turn; uniform vec3 eye, lamp; uniform vec2 screen, jitter, heading; uniform float focal, glow, beam, crisp, parked;
-uniform sampler2D now, then; uniform sampler2DArray shots, distances; uniform float layers[4], film; uniform vec3 eyes[4]; uniform mat3 turns[4]; uniform vec2 fit; uniform bool lean; uniform float coarser;
-uniform sampler2D inks; uniform int look; ${FAR}
-// A place in a picture that was taken from close by, sharper than plain filtering.
+uniform sampler2D inks; uniform int look; ${FAR} ${FILMS}
+// A place in a picture of a film, sharper than plain filtering (Catmull-Rom, with five looks).
 vec3 taken(vec2 on, float layer) {
-  vec2 size = vec2(textureSize(shots, 0).xy), x = on*size, m = floor(x - .5) + .5, f = x - m;
-  vec2 a = f*(-.5 + f*(1. - .5*f)), b = 1. + f*f*(-2.5 + 1.5*f), d = f*(.5 + f*(2. - 1.5*f)), e = f*f*(-.5 + .5*f), g = b + d, mid = (m + d/g)/size, low = (m - 1.)/size, high = (m + 2.)/size;
+  vec2 whole = vec2(textureSize(shots, 0).xy), size = whole*vec2(1, .8), x = clamp(on*size, vec2(1.5), size - 2.5), m = floor(x - .5) + .5, f = x - m;
+  vec2 a = f*(-.5 + f*(1. - .5*f)), b = 1. + f*f*(-2.5 + 1.5*f), d = f*(.5 + f*(2. - 1.5*f)), e = f*f*(-.5 + .5*f), g = b + d, mid = (m + d/g)/whole, low = (m - 1.)/whole, high = (m + 2.)/whole;
   vec4 sum = vec4(textureLod(shots, vec3(mid.x, low.y, layer), 0.).rgb, 1)*g.x*a.y + vec4(textureLod(shots, vec3(low.x, mid.y, layer), 0.).rgb, 1)*a.x*g.y + vec4(textureLod(shots, vec3(mid, layer), 0.).rgb, 1)*g.x*g.y
     + vec4(textureLod(shots, vec3(high.x, mid.y, layer), 0.).rgb, 1)*e.x*g.y + vec4(textureLod(shots, vec3(mid.x, high.y, layer), 0.).rgb, 1)*g.x*e.y;
   return clamp(sum.rgb/sum.a, 0., 1.);
 }
-// What pictures from close by show of the place that is seen here, and how sure that is. The place is looked up where it
-// was when they were taken. A picture in which something else is there does not count, unless it was taken from so close to
-// here that this hardly shifts it. On the edge of something its colour has to tell, which is that of the street itself there.
-vec4 remembered(vec3 like) {
-  vec4 t = textureLod(where, gl_FragCoord.xy/screen + jitter/2., 0.); bool open = t.w < .5; float still = open ? 1. : t.y/t.w; int thing = still > .5 ? 0 : int(abs(t.z/t.w)/(1. - still) + .5);
-  vec4 a = texelFetch(now, ivec2(0, thing), 0), b = texelFetch(now, ivec2(1, thing), 0), c = texelFetch(now, ivec2(2, thing), 0); mat3 back = mat3(a.xyz, b.xyz, c.xyz); vec3 origin = vec3(a.w, b.w, c.w);
-  vec4 own = vec4(back*(eye + vec3(at*screen/2./focal, 1)*turn*(open ? 9e4 : t.w/max(t.x, 1e-4)) - origin), 1), mine = vec4(back*(eye - origin), 1), spots[4], sum = vec4(0); float most = 0., sure = 0.;
-  for (int n = 0; n < 4; n++) {
-    spots[n] = vec4(0); float worth = texelFetch(then, ivec2(4*n + 3, thing), 0).r; if (worth <= 0.) continue;
-    vec4 x = texelFetch(then, ivec2(4*n, thing), 0), y = texelFetch(then, ivec2(4*n + 1, thing), 0), z = texelFetch(then, ivec2(4*n + 2, thing), 0);
-    vec3 ray = vec3(dot(x, own), dot(y, own), dot(z, own)) - eyes[n], moved = vec3(dot(x, mine), dot(y, mine), dot(z, mine)) - eyes[n], q = turns[n]*ray; if (q.z < .2) continue;
-    vec2 on = .5 + q.xy/q.z*fit*vec2(1, -1); float inner = min(min(on.x, 1. - on.x)*fit.y/fit.x, min(on.y, 1. - on.y)); if (inner <= 0.) continue;
-    float close = 1./q.z, pixels = length(cross(moved, normalize(ray)))*fit.y*float(textureSize(shots, 0).y), votes = 0.;
-    // The four squares of its map around the place say whether it is what is seen there. One with an edge in it cannot tell.
-    vec2 m = on*vec2(textureSize(distances, 0).xy) - .5, f = fract(m); ivec2 low = ivec2(floor(m)), last = textureSize(distances, 0).xy - 1;
-    for (int i = 0; i < 4; i++) {
-      ivec2 k = ivec2(i & 1, i >> 1); float code = texelFetch(distances, ivec3(clamp(low + k, ivec2(0), last), int(layers[n])), 0).r*255., there = code > 254.5 ? 0. : exp((1. - code)/254.*5.9914645);
-      votes += (k.x == 1 ? f.x : 1. - f.x)*(k.y == 1 ? f.y : 1. - f.y)*(code < .5 ? max(.5, 1. - smoothstep(1., 4., max(close, .02)*pixels)) : max(1. - smoothstep(1., 4., abs(close - there)*pixels), 1. - smoothstep(.06, .14, abs(close - there)/(max(close, there) + 1./150.))));
-    }
-    float seen = clamp(2.*votes - smoothstep(.12, .3, distance(textureLod(shots, vec3(on, layers[n]), 0.).rgb, like)), 0., 1.);
-    seen *= smoothstep(0., .03, inner); spots[n] = vec4(on, layers[n], worth*seen); most = max(most, worth*seen); sure = max(sure, seen*min(1., 1e3*worth));
-  }
-  if (most == 0.) return vec4(0);
-  for (int n = 0; n < 4; n++) if (spots[n].w > .02*most) sum += vec4(taken(spots[n].xy, spots[n].z), 1)*spots[n].w;
-  return vec4(sum.rgb/sum.a, smoothstep(0., .5, sure));
+// What the films show along a ray.
+vec3 filmed(vec3 ray) {
+  vec3 on[4], sum = vec3(0); float w[4], most = 0., all = 0.; for (int n = 0; n < count; n++) { on[n] = reach(ray, n); w[n] = worth(on[n], n); most = max(most, w[n]); }
+  for (int n = 0; n < count; n++) if (w[n] > .02*most) { sum += w[n]*taken(on[n].xy, layers[n])*(1. - .85*smoothstep(0., .25, on[n].y - 1.)); all += w[n]; }
+  return sum/max(all, 1e-9);
 }
 #define P(x, y) texelFetch(picture, clamp(here + ivec2(x, y), ivec2(0), last), 0).rgb
 void main() {
   ivec2 here = ivec2(gl_FragCoord.xy), last = textureSize(picture, 0) - 1; vec2 uv = gl_FragCoord.xy/screen;
   vec3 c = P(0, 0), n = P(0, 1), s = P(0, -1), e = P(1, 0), w = P(-1, 0), low = min(c, min(min(n, s), min(e, w))), high = max(c, max(max(n, s), max(e, w)));
-  vec3 k = -crisp*sqrt(clamp(min(low, 1. - high)/max(high, 1e-4), 0., 1.)); c = lean ? textureLod(picture, uv, 0.).rgb : clamp((c + (n + s + e + w)*k)/(1. + 4.*k), 0., 1.);
-  if (film > 0.) { vec4 shown = remembered(c); c = mix(c, shown.rgb, film*shown.a); }
+  vec3 k = -crisp*sqrt(clamp(min(low, 1. - high)/max(high, 1e-4), 0., 1.)); c = clamp((c + (n + s + e + w)*k)/(1. + 4.*k), 0., 1.);
+  if (count > 0) c = filmed(vec3(at*screen/2./focal, 1)*turn);
   if (parked > 0.) {
     vec4 t = textureLod(where, uv + jitter/2., 0.); vec3 p = eye + vec3(at*screen/2./focal, 1)*turn*t.w/max(t.x, 1e-4) - lamp; vec2 q = vec2(dot(p.xy, heading), dot(p.xy, vec2(-heading.y, heading.x)));
     if (t.w > .5) {
-      float edge = length(max(abs(q) - vec2(1.75, .55), 0.)) - .35, dim = 1. - smoothstep(-.4, 1., edge); c *= 1. - .88*parked*dim*dim*(1. - smoothstep(.15, .5, p.z));
+      vec3 ray = vec3(at*screen/2./focal, 1)*turn, g = eye + ray*(lamp.z - eye.z)/min(ray.z, -1e-3) - lamp; q = mix(vec2(dot(g.xy, heading), dot(g.xy, vec2(-heading.y, heading.x))), q, smoothstep(.25, .5, p.z));   // the road is flat there, whatever its picture tells
+      float edge = length(max(abs(q) - vec2(1.75, .55), 0.)) - .35, dim = 1. - smoothstep(-.4, 1., edge); c *= 1. - .88*parked*dim*dim*(1. - smoothstep(.25, .6, p.z));
       float cone = 1. - smoothstep(.16, .5, abs(q.y - clamp(q.y, -.7, .7))/max(q.x - 1.5, .2)); vec2 back = (q + vec2(3.3, 0))/vec2(1.3, 1.1);
-      vec3 more = (c + .02)*vec3(1., .96, .86)*cone*smoothstep(2., 5., q.x)*exp(-q.x/18.)*(1. - .7*smoothstep(.1, .5, p.z))*(1. - smoothstep(.6, 2.6, p.z)) + vec3(.2, .012, .01)*exp(-dot(back, back))*(1. - smoothstep(.1, .4, p.z)); c += beam*more*(1. - c);
+      vec3 more = (c + .02)*vec3(1., .96, .86)*cone*smoothstep(2., 5., q.x)*exp(-q.x/18.)*(1. - .7*smoothstep(.25, .6, p.z))*(1. - smoothstep(.6, 2.6, p.z)) + vec3(.2, .012, .01)*exp(-dot(back, back))*(1. - smoothstep(.25, .5, p.z)); c += beam*more*(1. - c);
     }
   }
   if (look > 0) {   // laid over the picture, so that both stay as sharp as it is: of the places around, those count that look like this one
@@ -250,7 +281,7 @@ void main() {
       c = mix(vec3(light*.62 + .015), ink.rgb*(.24 + 1.1*light), .85*inner*ink.a); c = mix(c, ink.rgb, .9*rim*ink.a);
     }
   }
-  if (glow > 0.) { vec3 sum = vec3(0); for (int i = 0; i < 10; i++) { float a = float(i)*2.4, r = .004 + .0045*float(i); sum += max(textureLod(picture, uv + r*vec2(cos(a)*screen.y/screen.x, sin(a)), 3. + .3*float(i) - coarser).rgb - .55, 0.); } c += glow*sum/10.*(1. - c); }
+  if (glow > 0.) { vec3 sum = vec3(0); for (int i = 0; i < 10; i++) { float a = float(i)*2.4, r = .004 + .0045*float(i); sum += max(textureLod(picture, uv + r*vec2(cos(a)*screen.y/screen.x, sin(a)), 3. + .3*float(i)).rgb - .55, 0.); } c += glow*sum/10.*(1. - c); }
   o = vec4(c, 1);
 }`];
 
@@ -323,7 +354,7 @@ void main() {
   high = q.z; place = base + swing(q*grow); facing = swing(n/grow); material = sort; lit = float(kind >> 8)/255.;
   vec3 p = turn*(place - eye); gl_Position = vec4(p.xy*focal/screen*2., deep.x*p.z - deep.y, p.z);
 }`, `#version 300 es
-precision highp float; precision highp sampler2D; in vec3 place, facing; flat in uint material; in float high, lit; in vec2 ring; uniform vec3 eye; uniform vec2 heading; uniform sampler2D around; uniform float ghost, brake, rush; out vec4 o; ${SHINE}
+precision highp float; precision highp sampler2D; in vec3 place, facing; flat in uint material; in float high, lit; in vec2 ring; uniform vec3 eye; uniform vec2 heading; uniform sampler2D around; uniform float ghost, brake, rush, much; out vec4 o; ${SHINE}
 const vec4 PAINT[9] = vec4[9](vec4(.5, .52, .55, .07), vec4(.03, .032, .036, .06), vec4(.008, .01, .013, .09), vec4(.2, .21, .23, .45), vec4(.012, .012, .013, .01), vec4(.01, .01, .011, .02), vec4(.5, .01, .008, .06), vec4(.8, .8, .78, .1), vec4(.4, .12, .01, .05));
 // The street as its paint mirrors it. What lies behind the car was never filmed, so what is ahead stands in for it.
 vec3 seen(vec3 d, float blur) {
@@ -346,7 +377,7 @@ void main() {
     vec3 side = vec2(-heading.y, heading.x).xyx*vec3(1, 1, 0); if (dot(side, v) > 0.) side = -side; float metal = max(1. - smoothstep(.17, .24, far), max(.42, smoothstep(.66, .7, far)));
     c = mix(c, metal*(PAINT[3].rgb*light*.55 + mirrored(reflect(v, side), .5)*sqrt(lift)*.32) + (1. - metal)*vec3(.012)*light, rush);
   }
-  o = vec4(sqrt(c/(1. + .25*c)), 1);
+  o = vec4(sqrt(c/(1. + .25*c)), 1)*much;
 }`];
 
 // A picture on top of what is there.
@@ -382,7 +413,7 @@ export class Scene {
     const gl = this.gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('This browser has no WebGL 2');
     this.canvas = canvas; this.streets = new Map(); this.waiting = false; this.coarse = 1; this.ghosts = []; this.count = 0; this.jitter = [0, 0];
-    this.programs = Object.fromEntries(Object.entries({ GAUSSIAN, AROUND, CHOOSE, DETAIL, MIX, SETTLE, LAST, LINE, FACE, LIMB, CAR, OVER, DOT, FALL }).map(([name, source]) => [name, this.program(source)]));
+    this.programs = Object.fromEntries(Object.entries({ GAUSSIAN, AROUND, CHOOSE, DETAIL, MIX, SETTLE, FILM, LAST, LINE, FACE, LIMB, CAR, OVER, DOT, FALL }).map(([name, source]) => [name, this.program(source)]));
     this.precise = gl.getExtension('EXT_color_buffer_float') ?? gl.getExtension('EXT_color_buffer_half_float');
     this.lineBuffer = gl.createBuffer(); this.lineArray = gl.createVertexArray(); this.lineCount = 0;
     gl.bindVertexArray(this.lineArray); gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuffer);
@@ -474,19 +505,20 @@ export class Scene {
     return { array: texture };
   }
 
-  /** Takes a street under a name: its Gaussians, the map of what is far away, and for the key frames their detail and their distances, with how far their picture is to be trusted as a last layer. */
-  add(name, pack, image, detail, far) {
+  /** Takes a street under a name, first of all the map of what is far away. */
+  add(name, image) {
     const gl = this.gl, street = { drawn: 0, order: gl.createBuffer(), array: gl.createVertexArray() }; this.remove(name);
     street.around = gl.createTexture(); street.wide = image.width; gl.bindTexture(gl.TEXTURE_2D, street.around); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image);
     for (const [key, value] of [['MIN_FILTER', gl.LINEAR_MIPMAP_LINEAR], ['MAG_FILTER', gl.LINEAR], ['WRAP_S', gl.REPEAT], ['WRAP_T', gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl['TEXTURE_' + key], value);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindVertexArray(street.array); gl.bindBuffer(gl.ARRAY_BUFFER, street.order);
     gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 1, gl.UNSIGNED_INT, 0, 0); gl.vertexAttribDivisor(0, 1); gl.bindVertexArray(null);
-    if (detail && this.precise) { street.detail = this.stack(detail, true, KEYS); street.far = this.stack(far, false, KEYS + 1); }
-    this.streets.set(name, street); this.fill(name, pack);
+    this.streets.set(name, street);
   }
-  fill(name, { things, words, chunks }) {
-    const gl = this.gl, street = this.streets.get(name), whole = (array, rows, Kind) => { const all = new Kind(WIDTH*rows*4); all.set(array); return all; };
+  /** Its Gaussians, and for the key frames their detail and their distances, with how far their picture is to be trusted as a last layer. */
+  fill(name, { things, words, chunks }, detail, far) {
+    const gl = this.gl, street = this.streets.get(name); if (!street) return; if (detail && this.precise) { street.detail = this.stack(detail, true, KEYS); street.far = this.stack(far, false, KEYS + 1); }
+    const whole = (array, rows, Kind) => { const all = new Kind(WIDTH*rows*4); all.set(array); return all; };
     for (const key of ['words', 'chunks', 'table']) gl.deleteTexture(street[key] ?? null);
     const rows = Math.ceil(words.length/4/WIDTH), boxes = Math.ceil(chunks.length/4/WIDTH);
     Object.assign(street, { pack: { things, words, chunks }, things, poses: null, looks: new Float32Array(things.length*16) });
@@ -502,7 +534,7 @@ export class Scene {
 
   /** Where every thing of a street is and how it looks: `at(thing)` gives { pose, show, row }, or nothing if it is away. The row is that in `filmed`, 0 for what stands still, and negative for what the video has no detail for. */
   arrange(name, at) {
-    const gl = this.gl, street = this.streets.get(name); if (!street) return;
+    const gl = this.gl, street = this.streets.get(name); if (!street?.things) return;
     street.poses = new Float32Array(street.things.length*12);
     street.things.forEach((thing, i) => {
       const { pose = null, show = 1, row = 0 } = at(thing) ?? {};
@@ -510,6 +542,12 @@ export class Scene {
       street.looks.set([pose ? show : 0, row ? 0 : 1, row], i*16 + 12);
     });
     gl.bindTexture(gl.TEXTURE_2D, street.table); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4, street.things.length, gl.RGBA, gl.FLOAT, street.looks);
+  }
+
+  /** The boxes of all road users as the camera sees them, eight numbers each: from the left to the right by the angle, and from low to high by the slope, how far away they begin and end as logarithms, whether that is a person (1), a vehicle (2) or both (3), and the row. */
+  name(list) {
+    const gl = this.gl, all = new Float32Array(64*8); this.names = Math.min(64, list.length); list.slice(0, 64).forEach((box, i) => all.set(box, 8*i));
+    this.named ??= this.texture(gl.RGBA32F, 2, 64, gl.RGBA, gl.FLOAT, null); gl.bindTexture(gl.TEXTURE_2D, this.named); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2, 64, gl.RGBA, gl.FLOAT, all);
   }
 
   /** Lines as [from, to, colour with alpha, pixels wide]. */
@@ -551,9 +589,9 @@ export class Scene {
   dots(places) { const gl = this.gl; this.dotCount = places.length/3; gl.bindBuffer(gl.ARRAY_BUFFER, this.dotBuffer); gl.bufferData(gl.ARRAY_BUFFER, places, gl.DYNAMIC_DRAW); }
 
   /** Draws the car, or a ghost of one, as the street of this name lights it. */
-  drive(camera, now, { at, heading, grow = [1, 1, 1], tip = [0, 0], spin = 0, steer = 0, brake = 0, rush = 0, ghost = 0 }, where = this.nothing, time = 0) {
+  drive(camera, now, { at, heading, grow = [1, 1, 1], tip = [0, 0], spin = 0, steer = 0, brake = 0, rush = 0, ghost = 0, much = 1 }, where = this.nothing, time = 0) {
     const gl = this.gl, street = this.streets.get(now); if (!street || !this.car) return; gl.bindVertexArray(this.car.array);
-    this.use('CAR', camera, { around: street.around, where }, { base: ['3fv', at], heading: ['2fv', heading], grow: ['3fv', grow], axle: ['3fv', this.car.axle], tip: ['2fv', tip], spin: ['1f', spin], steer: ['1f', steer], brake: ['1f', brake], rush: ['1f', rush], ghost: ['1f', ghost], time: ['1f', time] }); gl.drawElements(gl.TRIANGLES, this.car.count, this.car.kind, 0);
+    this.use('CAR', camera, { around: street.around, where }, { base: ['3fv', at], heading: ['2fv', heading], grow: ['3fv', grow], axle: ['3fv', this.car.axle], tip: ['2fv', tip], spin: ['1f', spin], steer: ['1f', steer], brake: ['1f', brake], rush: ['1f', rush], ghost: ['1f', ghost], much: ['1f', much], time: ['1f', time] }); gl.drawElements(gl.TRIANGLES, this.car.count, this.car.kind, 0);
   }
 
   use(name, camera, textures = {}, more = {}) {
@@ -611,46 +649,30 @@ export class Scene {
     gl.bindFramebuffer(gl.FRAMEBUFFER, small); gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, all); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return all;
   }
 
-  /** Draws one street, or while a wave runs from `middle` the old one outside of `radius` and the new one inside. `air` says what is in it: the time, a glow, beams, snow or rain, and whether nothing has moved since the last picture. */
-  draw(camera, now, wave = null, look = 'picture', { time = 0, glow = 0, beam = 0, snow = false, rain = false, still = false, light = {} } = {}) {
-    const gl = this.gl, { width, height } = this.canvas, board = this.film && this.streets.get(now)?.detail ? this.board() : null;
+  /** Draws one street, or while a wave runs from `middle` the old one outside of `radius` and the new one inside. `films` are the pictures of the films that show this moment, and without them the street is drawn in 3D. `air` says what is in it: the time, a glow, beams, snow or rain, and whether nothing has moved since the last picture. */
+  draw(camera, now, wave = null, look = 'picture', { films = null, time = 0, glow = 0, beam = 0, snow = false, rain = false, still = false, light = {} } = {}) {
+    const gl = this.gl, { width, height } = this.canvas, board = this.precise && (films || this.film && this.streets.get(now)?.detail) ? this.board() : null, real = look === 'picture';
     const part = (i, base) => { let sum = 0; for (let f = 1/base; i; i = Math.floor(i/base), f /= base) sum += f*(i%base); return sum - .5; }, n = ++this.count%32 + 1;
-    const real = look === 'picture', shot = !wave && this.shot, lean = !!(board && shot?.whole);   // where repaired pictures show everything, only how far away it is still has to be drawn
-    this.jitter = board && !lean ? [2*part(n, 2)/board.wide, 2*part(n, 3)/board.tall] : [0, 0];   // after Halton
-    const low = board ? { ...camera, focal: camera.focal*board.wide/width, screen: [board.wide, board.tall] } : camera, usual = ['1f', camera.focal*this.canvas.clientWidth/width], whole = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.viewport(0, 0, width, height); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.bindVertexArray(null);
-    const parts = (wave ? [[wave.from, false], [now, true]] : [[now, true]]).filter(([name]) => this.streets.has(name)), show = wave ? Math.min(1, wave.done*1.4) : 0;
-    parts.forEach(([name, inside], i) => {
-      const street = this.streets.get(name); gl.bindFramebuffer(gl.FRAMEBUFFER, board?.frames[0] ?? null);
-      if (board) { gl.viewport(0, 0, board.wide, board.tall); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]); }
-      if (!i) { gl.bindVertexArray(null); this.use('AROUND', low, { around: street.around, next: this.streets.get(now).around }, { show: ['1f', show] }); whole(); }
-      if (street.drawn) {
-        gl.bindVertexArray(street.array);
-        this.use('GAUSSIAN', low, { words: street.words, chunks: street.chunks, things: street.table }, { near: ['1f', camera.near ?? 0], radius: ['1f', wave ? wave.radius : -1], middle: ['3fv', wave?.middle ?? camera.eye], inside: ['1i', +inside] });
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, street.drawn);
-      }
-      if (!board || lean) return;
-      if (street.finer) for (const k of street.got) if (street.sharp[k] < 1) { street.sharp[k] = Math.min(1, street.sharp[k] + .08); this.onorder?.(true); }
-      const textures = { picture: board.picture, where: board.where, now: this.now, then: this.then, bend: this.bend, far: street.far }, more = { ...this.film, usual, skies: ['1f', 1 - show], plain: ['1i', +!!this.plain] };
-      gl.bindVertexArray(null); gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[1]); this.use('CHOOSE', low, textures, more); whole();
-      gl.viewport(0, 0, width, height); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[2]);
-      this.use('DETAIL', camera, { ...textures, chosen: board.chosen, detail: street.detail, finer: street.finer ?? this.none }, { ...more, 'sharp[0]': ['1fv', street.sharp ?? new Float32Array(KEYS)] }); whole();
-      gl.enable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[3]); this.use('MIX', camera, { picture: board.picture, found: board.found, where: board.where, laid: street.laid ?? this.nothing, level: street.level ?? this.nothing },
-        { ...street.plot, grid: ['1i', Math.max(1, Math.round(width/board.wide))], paved: ['1f', +(!this.plain && !!street.laid)], front: ['4fv', wave ? [...wave.middle, wave.radius] : [0, 0, 0, -1]] }); whole();
-    });
+    this.jitter = board && !films ? [2*part(n, 2)/board.wide, 2*part(n, 3)/board.tall] : [0, 0];   // after Halton
+    const low = board ? { ...camera, focal: camera.focal*board.wide/width, screen: [board.wide, board.tall] } : camera, whole = () => gl.drawArrays(gl.TRIANGLES, 0, 3), show = wave ? Math.min(1, wave.done*1.4) : 0;
+    gl.viewport(0, 0, width, height); gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(null); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    const pictures = films && { count: ['1i', films.layers.length], fresh: ['1i', films.fresh], 'layers[0]': ['1fv', films.layers], 'rises[0]': ['1fv', films.rises], 'shares[0]': ['1fv', films.shares], 'rounds[0]': ['3fv', films.rounds], 'turns[0]': ['Matrix3fv', films.turns], radius: ['1f', wave ? wave.radius : -1] };
+    if (films) {
+      gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[0]); gl.viewport(0, 0, board.wide, board.tall);
+      this.use('FILM', low, { shots: films.pictures, named: this.named ?? this.nothing }, { ...pictures, names: ['1i', this.names ?? 0] }); whole(); gl.viewport(0, 0, width, height); gl.enable(gl.BLEND);
+    } else this.built(camera, low, now, wave, show, board);
     const folk = this.people?.list.length, hazy = folk && light.haze > 0; let shown = this.nothing;
     const where = board?.where ?? this.nothing, far = this.parked ? Math.hypot(...this.parked.at.map((v, i) => v - camera.eye[i])) : 0;
     if (board) {
-      const seen = this.seen, known = seen && !wave && seen.now === now, to = this.count & 1, picture = lean ? board.picture : board.past[to]; gl.disable(gl.BLEND); this.seen = null;
-      if (!lean) {
+      const seen = this.seen, known = seen && !wave && seen.now === now, to = this.count & 1, picture = films ? board.picture : board.past[to]; gl.disable(gl.BLEND); this.seen = null;
+      if (!films) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[4 + to]); this.use('SETTLE', camera, { picture: board.last, where, before: board.past[1 - to] }, { most: ['1f', known ? still ? 63 : 9 : 0], still: ['1i', +still], stood: ['3fv', seen?.eye ?? camera.eye], zoomed: ['1f', seen?.focal ?? camera.focal], turned: ['Matrix3fv', seen?.turn ?? new Float32Array(9)] }); whole();
         this.seen = { now, eye: [...camera.eye], focal: camera.focal, turn: [0, 1, 2].flatMap(k => [camera.side[k], camera.up[k], camera.ahead[k]]) };
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, width, height); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, picture); if (glow || hazy) gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glow || hazy ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); shown = board.shown = picture;
-      this.use('LAST', camera, { picture, where, now: this.now, then: shot?.then ?? this.nothing, shots: shot?.pictures ?? this.none, distances: shot?.distances ?? this.none, inks: this.inks ?? this.nothing }, { look: ['1i', ['picture', 'depth', 'objects'].indexOf(look)],
-        lean: ['1i', +lean], coarser: ['1f', lean ? Math.log2(width/board.wide) : 0], film: ['1f', shot?.amount ?? 0], ...shot && { fit: ['2fv', shot.fit], 'layers[0]': ['1fv', shot.layers], 'eyes[0]': ['3fv', shot.eyes], 'turns[0]': ['Matrix3fv', shot.turns] },
-        parked: ['1f', +!!this.parked], glow: ['1f', real ? glow : 0], beam: ['1f', real && this.parked ? beam : 0], crisp: ['1f', .17], lamp: ['3fv', this.parked?.at ?? camera.eye], heading: ['2fv', this.parked?.heading ?? [1, 0]] }); whole(); gl.enable(gl.BLEND);
+      this.use('LAST', camera, { picture, where, inks: this.inks ?? this.nothing, shots: films?.pictures ?? this.none }, { count: ['1i', 0], ...pictures, look: ['1i', ['picture', 'depth', 'objects'].indexOf(look)],
+        parked: ['1f', this.parked?.much ?? 0], glow: ['1f', real ? glow : 0], beam: ['1f', real && this.parked ? beam*this.parked.much : 0], crisp: ['1f', .17], lamp: ['3fv', this.parked?.at ?? camera.eye], heading: ['2fv', this.parked?.heading ?? [1, 0]] }); whole(); gl.enable(gl.BLEND);
     }
     const fall = (from, to) => {
       if (!real || wave || !(snow || rain)) return; gl.bindVertexArray(null);
@@ -671,5 +693,28 @@ export class Scene {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); this.use('OVER', camera, { picture: fine.picture }); whole();
     }
     fall(.8, far > 1 ? far - 2 : 13); gl.bindVertexArray(null);
+  }
+
+  /** The streets as they were built in 3D, step by step: their Gaussians, and on them the detail of the key frames. */
+  built(camera, low, now, wave, show, board) {
+    const gl = this.gl, { width, height } = this.canvas, usual = ['1f', camera.focal*this.canvas.clientWidth/width], whole = () => gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.BLEND);
+    (wave ? [[wave.from, false], [now, true]] : [[now, true]]).filter(([name]) => this.streets.has(name)).forEach(([name, inside], i) => {
+      const street = this.streets.get(name); gl.bindFramebuffer(gl.FRAMEBUFFER, board?.frames[0] ?? null);
+      if (board) { gl.viewport(0, 0, board.wide, board.tall); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]); gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]); }
+      if (!i) { gl.bindVertexArray(null); this.use('AROUND', low, { around: street.around, next: this.streets.get(now).around }, { show: ['1f', show] }); whole(); }
+      if (street.drawn) {
+        gl.bindVertexArray(street.array);
+        this.use('GAUSSIAN', low, { words: street.words, chunks: street.chunks, things: street.table }, { near: ['1f', camera.near ?? 0], radius: ['1f', wave ? wave.radius : -1], middle: ['3fv', wave?.middle ?? camera.eye], inside: ['1i', +inside] });
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, street.drawn);
+      }
+      if (!board || !street.detail) return;
+      if (street.finer) for (const k of street.got) if (street.sharp[k] < 1) { street.sharp[k] = Math.min(1, street.sharp[k] + .08); this.onorder?.(true); }
+      const textures = { picture: board.picture, where: board.where, now: this.now, then: this.then, bend: this.bend, far: street.far }, more = { ...this.film, usual, skies: ['1f', 1 - show], plain: ['1i', +!!this.plain] };
+      gl.bindVertexArray(null); gl.disable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[1]); this.use('CHOOSE', low, textures, more); whole();
+      gl.viewport(0, 0, width, height); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[2]);
+      this.use('DETAIL', camera, { ...textures, chosen: board.chosen, detail: street.detail, finer: street.finer ?? this.none }, { ...more, 'sharp[0]': ['1fv', street.sharp ?? new Float32Array(KEYS)] }); whole();
+      gl.enable(gl.BLEND); gl.bindFramebuffer(gl.FRAMEBUFFER, board.frames[3]); this.use('MIX', camera, { picture: board.picture, found: board.found, where: board.where, laid: street.laid ?? this.nothing, level: street.level ?? this.nothing },
+        { ...street.plot, grid: ['1i', Math.max(1, Math.round(width/board.wide))], paved: ['1f', +(!this.plain && !!street.laid)], front: ['4fv', wave ? [...wave.middle, wave.radius] : [0, 0, 0, -1]] }); whole();
+    });
   }
 }

@@ -58,6 +58,9 @@ aside { overflow-y: auto; border-left: 1px solid var(--line); }
 #video { aspect-ratio: 1280/704; } #video video, #marks { position: absolute; inset: 0; width: 100%; height: 100%; }
 #said { margin: 16px 24px 8px; font-size: 20px; line-height: 1.35; font-weight: 500; text-wrap: pretty; min-height: 2.7em; } #more { margin: 0 24px 10px; color: var(--soft); text-wrap: pretty; }
 #moment { margin: 0 0 14px; } #moment figcaption { margin: 0 24px 8px; color: var(--soft); font-size: 14px; }
+#known { display: flex; flex-wrap: wrap; gap: 4px 2px; margin: 0 24px 16px; color: var(--soft); font-size: 13px; font-weight: 500; line-height: 1.3; text-align: center; }
+#known span { display: block; height: 160px; margin-bottom: 5px; } #known p { flex: 1 1 150px; margin: 0 0 0 14px; font-size: 15px; font-weight: 400; line-height: 1.4; text-align: left; text-wrap: pretty; }
+#laser { padding: 0; min-height: 0; border-radius: 0; font-size: 13px; font-weight: 500; line-height: 1.3; } #laser:hover { color: var(--ink); } #laser:hover span { outline: 2px solid var(--ink); }
 #seven { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
 #seven button { padding: 0 0 5px; min-height: 0; border-radius: 0; font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--soft); } #seven button:hover { color: var(--ink); } #seven :focus-visible { outline-offset: -3px; }
 #seven span { display: block; position: relative; overflow: hidden; margin-bottom: 5px; } #seven i { position: absolute; border-radius: 2px; box-shadow: 0 0 0 1px #0004, inset 0 0 0 1px #0004; }
@@ -88,6 +91,10 @@ footer p { margin: 0 0 8px; } a { color: inherit; }
   #controls { inset: auto 10px 10px; gap: 6px; } .bar { gap: 6px; } .choice button { padding: 4px 9px; min-height: 42px; font-size: 15px; } .pair { gap: 6px; }
   .top { display: contents; } #steer { grid-area: 1/1; } #weathers { grid-area: 2/1; } .bar { grid-area: 3/1; } #back { grid-area: 3/1; justify-self: end; align-self: start; z-index: 1; }
   #weathers { width: 100%; } #weathers button { flex: 1 1 0; padding: 4px 0; font-size: clamp(11px, 3.3vw, 15px); line-height: 1.25; } #weathers b { display: block; width: max-content; min-width: 17px; margin: 1px auto 0; font-size: 12px; line-height: 17px; }
-  #said { margin-inline: 18px; font-size: 18px; } .key, #more, #proof, #moment figcaption, footer { margin-inline: 18px; } #table { padding: 0 6px; }
+  #said { margin-inline: 18px; font-size: 18px; } .key, #more, #proof, #known, #moment figcaption, footer { margin-inline: 18px; } #table { padding: 0 6px; }
 }
-@media (max-width: 430px) { .pair .choice button { padding: 4px 6px; font-size: 13.5px; } }
+@media (max-width: 620px) {   /* four rows of controls: the weathers, the time, the cameras and what is shown */
+  .pair { display: grid; flex: 0 0 100%; overflow: visible; } .pair .choice button { flex: 1 1 auto; padding: 4px 6px; }
+  #time { flex: 1 1 80px; } #controls:has(#back:not([hidden])) #time { margin-right: 132px; } #back { padding: 0 12px; font-size: 15px; }
+  #known p { flex-basis: 130px; }
+}
