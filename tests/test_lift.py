@@ -479,6 +479,27 @@ def test_behind_somebody_the_ground_goes_on_as_the_video_has_it(small):
         assert np.abs(one.behind - np.log(true))[behind].max() < 0.1 and one.lies[behind].all()
 
 
+def test_a_mound_behind_somebody_is_as_high_as_it_was_measured(small, monkeypatch):
+    """The laser has seen it, but this frame has not, and no other one tells of it."""
+    lane = Child()
+    given = filmed(lane, Frames(lane))
+    x, y = np.indices(given.earth.height.shape) * lidar.CELL + given.earth.low[:, None, None]
+    aside = y + 3 * (x - 4.5) / 10.8  # of the line from the camera through them
+    given.earth.height[...] = 0.5 * (1 - ((x - 19) / 3) ** 2 - (aside / 0.8) ** 2).clip(0)
+    steady, looks = lift.steadied(given)
+    nobody = lambda looks, clear, frames, stand, shape, *_: (np.full(shape, np.nan), np.zeros(shape, int))  # noqa: E731
+    monkeypatch.setattr(lift, "_stands", nobody)
+    one = lift.above(lift.Memory(given, looks), lift.look(given, 6, steady), 6)
+    slope = one.top - (np.arange(one.behind.shape[0]) + 0.5) * lift.COARSE / lift.FOCAL
+    way = one.stand.face + lift.SIDE - (np.arange(one.behind.shape[1]) + 0.5) * lift.COARSE / lift.FOCAL
+    rays, eye = lift.rays(way, slope), one.stand.eye + np.array([0, 0, one.up])
+    walker = lane.cast(eye, rays.reshape(-1, 3), 6)[2].reshape(one.behind.shape) == WALKER
+    true = given.earth.meets(eye, rays.reshape(-1, 3)).reshape(walker.shape)
+    behind = inner(walker, 1) & walker & (true < 20)
+    assert behind.sum() > 5 and one.lies[behind].all()
+    assert np.abs(one.behind - np.log(true))[behind].max() < 0.05
+
+
 def test_a_gap_is_as_deep_as_what_lies_behind_it():
     """On its left stands something close, on its right there is a wall."""
     far, lies = np.tile(np.float32([1, 1, 3, 3.05]), (3, 1)), np.tile([True, True, False, False], (3, 1))
