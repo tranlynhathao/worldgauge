@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: npm install --no-save --silent playwright-core@1.56.1
-      - run: node rebuild/photograph.mjs "${{ inputs.page }}" "${{ matrix.street }}" people people
+      - run: node rebuild/photograph.mjs "${{ inputs.page }}" "${{ matrix.street }}" people
       - uses: actions/upload-artifact@v7
         with: { name: "people-${{ matrix.street }}", path: people }
 
