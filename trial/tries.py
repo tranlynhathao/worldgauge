@@ -26,6 +26,19 @@ way = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
 earth = lidar.Ground.under(np.concatenate([lidar.still(s, scene) for s in lidar.along(scene)]), way)
 light = np.stack([frame[480:].mean(-1) for _, frame in detect.frames(path, range(0, FRAMES, 3))])
 given = lift.Given.read(folder, scene, earth, lift.lowered(light))
+(out / "looks").mkdir(exist_ok=True)
+beside = lift._beside
+
+
+def kept(looks, clear, frame):
+    """What every frame shows before the others are asked, so that the asking can be tried again without the rest."""
+    view = looks[frame]
+    small = dict(what=view.what, known=view.known, airy=view.airy, clear=clear[frame], far=view.far.astype(np.float16))
+    np.savez_compressed(out / "looks" / f"{frame:03}.npz", **small)
+    return beside(looks, clear, frame)
+
+
+lift._beside = kept
 start = time.time()
 steady, looks = lift.steadied(given, parts)
 print(name, "missed", round(steady.missed, 4), "thick", steady.thick, "steadied", round(time.time() - start), "s", flush=True)
