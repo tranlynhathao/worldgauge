@@ -647,7 +647,8 @@ def _survey(args: argparse.Namespace) -> None:
     for entry in archive.load_index(args.index):
         video = cosmos.Video.named(entry.name)
         stretches.setdefault(video.clip, []).append(video.chunk)
-    order = np.random.default_rng(args.seed).permutation(sorted(stretches))[: args.clips]
+    part, parts = args.part
+    order = np.random.default_rng(args.seed).permutation(sorted(stretches))[: args.clips][part - 1 :: parts]
     store = cosmos.Store(args.data)
 
     def one(clip: str) -> list[dict]:
@@ -916,6 +917,7 @@ def main() -> None:
     survey.add_argument("--clips", type=int, required=True)
     survey.add_argument("--seed", type=int, required=True)
     survey.add_argument("--every", type=int, default=10, help="look at every n-th frame")
+    survey.add_argument("--part", type=_part, default=(1, 1), help="only this share of the clips, like 1/4")
     survey.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     survey.add_argument("--out", type=Path, required=True)
     survey.set_defaults(run=_survey)
