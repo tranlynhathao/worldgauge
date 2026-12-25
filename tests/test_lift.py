@@ -500,6 +500,23 @@ def test_a_mound_behind_somebody_is_as_high_as_it_was_measured(small, monkeypatc
     assert np.abs(one.behind - np.log(true))[behind].max() < 0.05
 
 
+def test_no_gap_opens_below_what_stands_on_ground_that_was_not_measured(small):
+    """As boats do on the water: the network has both too close, but only of the boat other frames tell more."""
+    lane = Lane()
+    given = filmed(lane, Frames(lane), lambda away, what: np.where(away > 15, 15 * (away / 15) ** 0.6, away))
+    x = np.arange(given.earth.height.shape[0]) * lidar.CELL + given.earth.low[0]
+    given.earth.away[x > 20] = 9
+    steady, _ = lift.steadied(given)
+    for frame in (3, 9):
+        view = lift.look(given, frame, steady)
+        true, _, what = lane.cast(view.ring.eye, view.ring.rays.reshape(-1, 3), frame)
+        true, what = (v.reshape(view.far.shape) for v in (true, what))
+        y, x = np.nonzero((what[:-1] == WALL) & (what[1:] == ROAD))
+        seems, down = (lift.LIFT * lift.FOCAL / v for v in (np.exp(view.far), true))
+        wide = (seems - down)[y + 4, x] - (seems - down)[y - 4, x]
+        assert len(y) > 400 and np.quantile(wide, 0.98) < 0.3 and np.median(wide) > -0.6
+
+
 def test_a_gap_is_as_deep_as_what_lies_behind_it():
     """On its left stands something close, on its right there is a wall."""
     far, lies = np.tile(np.float32([1, 1, 3, 3.05]), (3, 1)), np.tile([True, True, False, False], (3, 1))
