@@ -67,6 +67,10 @@ def test_what_is_closer_stays_closer():
     assert (np.diff(at_first + table, axis=0) > -1e-5).all()
 
 
+def votes(far, kind, found, foot):
+    return parallax.standing(far, kind, parallax.of_each(far, found, kind), foot)
+
+
 def test_each_thing_goes_by_itself_and_as_a_whole():
     """A trunk before a wall, as far away as the wall says the network, which is wrong only about the wall. The
     lower half of the trunk tells nothing by itself."""
@@ -77,7 +81,7 @@ def test_each_thing_goes_by_itself_and_as_a_whole():
     found[:, 70:, 110:140] = 0
     nothing = np.full(FAR.shape, np.nan)
     usual = parallax.told(parallax.settled(*parallax.votes(far, found, stands, nothing)), far, stands)
-    more = parallax.placed(far, kind, parallax.of_each(far, found, kind), usual, nothing)
+    more = parallax.placed(far, kind, votes(far, kind, found, np.stack([nothing, nothing])), usual)
     assert np.abs(more[kind == 2]).max() < 0.05 and np.abs(more[kind == 3] - 0.5).max() < 0.05
     assert np.abs(usual[kind[stands] == 2]).max() > 0.2  # which is not what is usual there
 
@@ -88,11 +92,26 @@ def test_what_nothing_else_tells_of_stands_where_its_foot_is():
     ground = np.log(1.5 / np.maximum(-slope, 0.01))[:, None] * np.ones(FAR.shape)
     kind, lies = np.zeros(FAR.shape, np.uint8), np.zeros(FAR.shape, bool)
     kind[20:110], lies[110:] = 3, True
-    far, stands = np.where(lies, ground, ground[110]) - 0.3, kind > 0
+    far, stands = np.where(lies, ground, np.log(1.5 / -slope[109:111].mean())) - 0.3, kind > 0
     foot = parallax.feet(far, stands, np.where(lies, ground - far, np.nan), slope)
-    assert np.isfinite(foot).any(0).all() and np.nanmax(np.abs(foot - 0.3)) < 0.05
-    more = parallax.placed(far, kind, parallax.of_each(far, 0 * fits(0), kind), np.zeros(stands.sum()), foot)
+    assert np.isfinite(foot[0]).any(0).all() and np.nanmax(np.abs(foot[0] - 0.3)) < 0.01
+    more = parallax.placed(far, kind, votes(far, kind, 0 * fits(0), foot), np.zeros(stands.sum()))
     assert np.abs(more[stands] - 0.3).max() < 0.05
+
+
+def test_a_foot_far_away_says_little():
+    """One row there is a quarter of the distance, and the little that is seen of the wall counts for more."""
+    slope = np.linspace(1.5, -0.1, len(FAR))
+    kind, lies = np.zeros(FAR.shape, np.uint8), np.zeros(FAR.shape, bool)
+    kind[120:153], lies[153:] = 3, True
+    ground = np.log(1.5 / np.maximum(-slope, 0.01))[:, None] * np.ones(FAR.shape)
+    far, stands = np.where(lies, ground, np.log(1.5 / -slope[153])), kind > 0  # it stands a row lower
+    foot = parallax.feet(far, stands, np.where(lies, 0, np.nan), slope)
+    assert np.nanmin(foot[0]) > 0.1 and np.nanmin(foot[1]) > 0.25
+    found = fits(0)
+    found[:, :150] = 0
+    more = parallax.placed(far, kind, votes(far, kind, found, foot), np.zeros(stands.sum()))
+    assert np.abs(more[stands]).max() < 0.05
 
 
 def test_a_larger_picture_takes_over_what_was_found_for_the_same_thing():
