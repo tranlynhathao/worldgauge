@@ -1,4 +1,5 @@
 """tries.py STREET-WEATHER GIVEN PAINTER OUT FRAME,… PARTS: single frames from above, and what the painter was given for them."""
+import inspect
 import json
 import sys
 import time
@@ -60,12 +61,32 @@ def note(told, kinds, own, what, known):
 
 lift._going_on = note
 
+# Which frames the colours of the gaps come from, noted before they are weighed.
+text, mark = inspect.getsource(lift._gathered), "    if not found:\n"
+assert text.count(mark) == 1
+lift.NOTED = []
+exec(text.replace(mark, "    NOTED.append((metres, cells, known, bounds, found))\n" + mark), vars(lift))
+
+
+def sources():
+    """What the frames show of the cells around the gaps: how surely, and with their light changed."""
+    _, cells, known, bounds, found = next(v for v in lift.NOTED if not v[0])
+    shows = np.zeros((len(found), len(cells.y)), np.float16)
+    light, more = np.full((2, *shows.shape, 3), np.nan, np.float16)
+    for k, (_, some, much, theirs, add) in enumerate(found):
+        shows[k, some], light[k, some], more[k, some] = much, theirs, add
+    where = dict(y=cells.y.astype(np.int16), x=cells.x.astype(np.int16), ground=cells.lies)
+    here = dict(own=known[0].astype(np.float16), sure=known[1].astype(np.float16), bounds=bounds.astype(np.float16))
+    return dict(frames=np.array([f for f, *_ in found]), shows=shows, light=light, more=more, **where, **here)
+
 
 def draw(f):
-    return lift.above(memory, lift.look(given, f, steady), f, True), noted
+    lift.NOTED.clear()
+    return lift.above(memory, lift.look(given, f, steady), f, True), noted, sources()
 
 
-for one, small in lift._each(draw, wanted, parts):
+for one, small, found in lift._each(draw, wanted, parts):
+    np.savez_compressed(out / f"{one.frame:03}-found.npz", **found)
     small = {k: v.astype(np.float16) if v.dtype.kind == "f" else v for k, v in small.items()}
     np.savez_compressed(out / f"{one.frame:03}.npz", behind=one.behind.astype(np.float16), lies=one.lies, **small)
     f = one.frame
