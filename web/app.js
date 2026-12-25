@@ -344,7 +344,7 @@ async function start() {
 
   // Short labels over the ones who are missing, the closest first.
   const tags = Array.from({ length: small ? 2 : 4 }, () => $('tags').appendChild(document.createElement('button')));
-  tags.forEach(tag => { tag.type = 'button'; tag.hidden = true; tag.onclick = () => choose(tag.thing); });
+  tags.forEach(tag => { tag.type = 'button'; tag.hidden = true; tag.onclick = () => choose(tag.thing, state.weather, true); });
   function label() {
     const me = car().from, wide = scene.canvas.clientWidth, above = view.mode === 'above', real = state.look === 'real', [street, text, arrows] = [$('street'), document.querySelector('header p'), $('steer')].map(e => e.getBoundingClientRect()), taken = [];
     const list = asked.filter(o => gone(o) || state.chosen === o).map(o => {
@@ -407,7 +407,7 @@ async function start() {
     const [best] = asked.filter(o => alive(o) && o.moment).map(o => [worth(o), o]).sort(([a], [b]) => b - a); return best?.[0] > 0 ? best[1] : null;
   }
   // One road user at one moment: what the laser scanner measured and the plan that Cosmos was given, and then all the videos, side by side, with where they were found or should be.
-  const seven = stage.weathers.map(w => { const tile = option(NAMES[w], () => { play(false); state.at = tile.of.moment.frame; choose(tile.of, w); }, { weather: w }), shown = document.createElement('span'); shown.append(document.createElement('i')); tile.prepend(shown); $('seven').append(tile); return tile; });
+  const seven = stage.weathers.map(w => { const tile = option(NAMES[w], () => { play(false); state.at = tile.of.moment.frame; choose(tile.of, w, true); }, { weather: w }), shown = document.createElement('span'); shown.append(document.createElement('i')); tile.prepend(shown); $('seven').append(tile); return tile; });
   function compare(o) {
     const at = o?.moment; $('moment').hidden = !at; if (!at) return;
     const [left, top, right, bottom] = at.box, tall = bottom - top, picture = `url("${folder}${o.row - 1}.webp")`, all = seven.length + 2, thing = KINDS[o.kind].toLowerCase(), put = (e, i) => { e.style.aspectRatio = at.wide; e.style.background = `${picture} ${100*i/(all - 1)}% 0/${100*all}% 100%`; };
@@ -420,7 +420,7 @@ async function start() {
       shown.firstChild.style.cssText = `left: ${l}%; top: ${t}%; width: ${r - l}%; height: ${b - t}%; border: 2px ${{ found: true, gone: false }[how] === there ? 'solid' : 'dashed'}; border-color: ${ink}`;
     });
   }
-  $('laser').onclick = () => { const { of } = $('laser'); play(false); state.at = of.moment.frame; survey(); state.look = 'real'; choose(of); };
+  $('laser').onclick = () => { const { of } = $('laser'); play(false); state.at = of.moment.frame; survey(); state.look = 'real'; choose(of, state.weather, true); };
   // The place of somebody who is missing, and the same with somebody pasted into it.
   function proof(picture, seen) {
     $('proof').hidden = !picture; if (!picture) return;
@@ -443,7 +443,7 @@ async function start() {
         if (a) { const mark = cell('i', level(a) === 'unclear' ? '?' : ''); mark.className = level(a); mark.title = `${NAMES[w]}: ${LEVELS[level(a)]}`; mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', mark.title); td.append(mark); }
         row.append(td);
       }
-      row.onclick = e => { const w = e.target.closest('[data-weather]')?.dataset.weather ?? state.weather; choose(state.chosen === o && w === state.weather ? null : o, w); };
+      row.onclick = e => { const w = e.target.closest('[data-weather]')?.dataset.weather ?? state.weather; choose(state.chosen === o && w === state.weather ? null : o, w, state.chosen === o); };
       row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); } };
       o.line = row; document.querySelector('tbody').append(row);
     }
@@ -462,10 +462,15 @@ async function start() {
     $('steer').hidden = state.mode !== 'follow'; $('back').hidden = !scene.people || state.look === 'real' || !lost(state.weather).some(alive); $('back').setAttribute('aria-pressed', state.back);
     scene.inked(new Float32Array([0, 0, 0, 0, ...stage.objects.flatMap((o, i) => { const a = o.asked && asked.find(p => p.row === i + 1).asked[state.weather]; return a ? [...PAPER[level(a) === 'either' ? 'found' : level(a)], 1] : KINDS[o.kind] ? [.5, .55, .64, .8] : [0, 0, 0, 0]; })]));
   }
-  /** Turns to a road user, at a moment at which it should be in plain view. */
-  async function choose(o, weather = state.weather) {
-    Object.assign(state, { chosen: o, yaw: 0, tilt: 0, zoom: 1 }); const looks = o?.asked[weather]?.looks.map(([frame]) => frame);
-    if (looks && (state.at < looks[0] || state.at > looks.at(-1))) { play(false); state.at = looks[looks.length >> 1]; }
+  /** The one of these moments at which a road user is seen best: as close as can be, but not yet at the edge of what was filmed. */
+  const clearest = (o, frames) => frames.filter(at => pose(o.row, at)).map(at => {
+    const them = pose(o.row, at), me = pose(0, at), [x, y] = [them[3] - me[3], them[7] - me[7]], aside = Math.abs(angle(Math.atan2(y, x) - Math.atan2(me[6], me[2])));
+    return [Math.hypot(x, y) + 200*Math.max(0, aside - .7), at];
+  }).sort((a, b) => a[0] - b[0])[0]?.[1] ?? frames[0];
+  /** Turns to a road user at the moment at which it is seen best, or, if it should be in plain view now, stays at this one. */
+  async function choose(o, weather = state.weather, stays = false) {
+    Object.assign(state, { chosen: o, yaw: 0, tilt: 0, zoom: 1 }); const frames = o?.asked[weather]?.looks.map(([frame]) => frame);
+    if (frames && !(stays && state.at >= frames[0] && state.at <= frames.at(-1))) { play(false); state.at = clearest(o, frames); }
     $('time').value = state.at; refresh(); if (weather !== state.weather) await change(weather);
   }
 
@@ -531,7 +536,7 @@ async function start() {
       const [xs, ys] = [0, 1].map(k => seen.map(p => p[k])), away = Math.min(...seen.map(p => p[2]));
       if (x > Math.min(...xs) - 8 && x < Math.max(...xs) + 8 && y > Math.min(...ys) - 8 && y < Math.max(...ys) + 8 && !(best?.away < away)) best = { o, away };
     }
-    choose(best && best.o !== state.chosen ? best.o : null);
+    choose(best && best.o !== state.chosen ? best.o : null, state.weather, true);
   };
   canvas.onpointermove = e => {
     const old = fingers.get(e.pointerId); if (!old) return;
