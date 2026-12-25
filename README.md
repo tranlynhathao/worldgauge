@@ -30,6 +30,8 @@ Each of 20 stretches of road was drawn seven times from the same labels, so what
 
 An object that is not in its place but less than its own width beside it counts as drawn. These are 9,408 looks at 180 objects in the same 140 videos. The ranges hold 95 of 100 results when whole drives are drawn again.
 
+**Some of them would have to walk on water.** The plan that Cosmos gets says where the road users are, but not where the land ends. One street in the viewer runs beside a marina, and in its golden hour the painted shore has moved up to the road. Five of the seven people who are missing there belong on the strip that has become a lake. Two whom the video does show are on the water as well, one of them on a bicycle. On the real drive the laser scanner hit solid ground around the feet of each of the seven at least 482 times. In rain and at night it is one person each, and in the other weathers of that street and on the two other streets it is nobody.
+
 What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The table is from an earlier judge, which had one model and fewer frames, and the chart is from the one that is told [below](#how-it-works). The videos are those of the dataset, so nothing here is about newer Cosmos models. The files in `measurements/people` give both again, and the second row of the table without `--witness`:
 
 ```sh
@@ -108,7 +110,7 @@ For every video this gives the scene's label files without whoever is missing, a
 
 `complete` goes the other way and leaves the labels as they are: it draws the missing people into the video, from pictures that `rebuild/photograph.mjs` takes of the viewer. `.github/workflows/complete.yml` does this for the 21 videos and has the models look again.
 
-`witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
+`ground` tells who stands on painted water, from the LiDAR of the drive and from what `names` finds in every frame. `witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
 
 The viewer plays the generated video from the car, from behind it and from above, and shows in red whoever is missing from it. It takes the finished films from this repository's release and needs [jq](https://jqlang.org) to build:
 

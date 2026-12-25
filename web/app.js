@@ -345,17 +345,19 @@ async function start() {
 
   // Short labels over the ones who are missing, the closest first.
   const tags = Array.from({ length: small ? 2 : 4 }, () => $('tags').appendChild(document.createElement('button')));
-  tags.forEach(tag => { tag.type = 'button'; tag.hidden = true; tag.onclick = () => choose(tag.thing, state.weather, true); });
+  tags.forEach(tag => { tag.type = 'button'; tag.hidden = true; tag.onclick = () => choose(tag.thing, state.weather, true); tag.append(document.createElement('span'), document.createElement('small')); });
+  // How often the laser scanner hit the ground under somebody whom this video lets stand on water.
+  const afloat = o => street.water?.[state.weather]?.[o.id] ?? 0;
   function label() {
     const me = car().from, wide = scene.canvas.clientWidth, above = view.mode === 'above', real = state.look === 'real', [street, text, arrows] = [$('street'), document.querySelector('header p'), $('steer')].map(e => e.getBoundingClientRect()), taken = [];
     const list = asked.filter(o => gone(o) || state.chosen === o).map(o => {
       const m = pose(o.row), at = m && onScreen(put(m, [0, 0, o.size[2]/2 + .15])); if (!at || at[0] < 0 || at[0] > wide) return null;
       const away = Math.hypot(m[3] - me[0], m[7] - me[1]), kind = KINDS[o.kind], far = `${away.toFixed(0)} m`, back = state.back && alive(o) && !real, words = !gone(o) ? `${kind}, ${far}` : real ? `${kind}, ${far}, not in the video` : back ? `Put back, ${far}` : `A ${kind.toLowerCase()} should be here, ${far}`;
-      const long = 22 + 6.8*words.length, y = at[1] - (above ? 17 : 38), side = arrows.height && y + 34 > arrows.top && y < arrows.bottom ? 78 : 8, x = !above ? clamp(at[0] - long/2, side, wide - long - side) : at[0] + 26 + long < wide ? at[0] + 26 : at[0] - 26 - long;
-      return { o, away, words, red: gone(o) && !back, long, x, y };
+      const why = !real && afloat(o) ? 'Cosmos painted water over the ground' : '', high = why ? 45 : 28, long = 22 + Math.max(6.8*words.length, 5.8*why.length), y = at[1] - (above ? high/2 + 3 : high + 10), side = arrows.height && y + 34 > arrows.top && y < arrows.bottom ? 78 : 8, x = !above ? clamp(at[0] - long/2, side, wide - long - side) : at[0] + 26 + long < wide ? at[0] + 26 : at[0] - 26 - long;
+      return { o, away, words, why, red: gone(o) && !back, long, high, x, y };
     }).filter(t => t && t.away < 60 && t.x > 0 && t.y > 60 && !(t.x < text.right + 10 && t.y < street.bottom + 10)).sort((a, b) => (b.o === state.chosen) - (a.o === state.chosen) || a.away - b.away)
-      .filter(t => !taken.some(p => t.x < p.x + p.long + 6 && p.x < t.x + t.long + 6 && Math.abs(t.y - p.y) < 34) && taken.push(t));
-    tags.forEach((tag, i) => { const t = list[i]; tag.hidden = !t; if (t) { Object.assign(tag, { thing: t.o, className: t.red ? 'gone' : '', textContent: t.words }); tag.style.transform = `translate(${(t.x + t.long/2).toFixed(1)}px, ${t.y.toFixed(1)}px) translateX(-50%)`; } });
+      .filter(t => !taken.some(p => t.x < p.x + p.long + 6 && p.x < t.x + t.long + 6 && t.y < p.y + p.high + 6 && p.y < t.y + t.high + 6) && taken.push(t));
+    tags.forEach((tag, i) => { const t = list[i]; tag.hidden = !t; if (t) { Object.assign(tag, { thing: t.o, className: t.red ? 'gone' : '' }); [t.words, t.why].forEach((text, k) => { if (tag.children[k].textContent !== text) tag.children[k].textContent = text; }); tag.style.transform = `translate(${(t.x + t.long/2).toFixed(1)}px, ${t.y.toFixed(1)}px) translateX(-50%)`; } });
   }
 
   // ------------------------------------------------------------ words and the table
@@ -372,6 +374,12 @@ async function start() {
   }
   /** Whether both models find who was put back: the state, in how many frames of the video, and of how many. */
   const again = o => state.back && ['gone', 'either'].includes(level(o.asked[state.weather])) ? street.completed?.[state.weather]?.[o.id] : null;
+  /** Whom this video lets stand on water, among those whom it leaves out and those whom it shows. */
+  function floating() {
+    const [out, shown] = [['gone', 'either'], ['found']].map(some => asked.filter(o => afloat(o) && some.includes(level(o.asked[state.weather]))).length), one = n => n === 1 ? 'One' : n;
+    if (!out && !shown) return '';
+    return `${out ? `${one(out)} of them ${out === 1 ? 'seems' : 'seem'} to stand on water${shown ? `, and so ${shown === 1 ? 'does one' : `do ${shown}`} whom it shows` : ''}` : `${one(shown)} of those it shows ${shown === 1 ? 'is' : 'are'} on water`}: Cosmos painted it over the ground there.`;
+  }
   function say() {
     const o = state.chosen; $('more').hidden = !!o; compare(o ?? telling());
     if (o) {
@@ -381,14 +389,15 @@ async function start() {
       $('said').textContent = { gone: `${kind} should be here, but this video does not show ${them}: there is ${alive(o) ? 'nobody' : 'nothing'} in ${none} ${of}.`, found: `${kind}, found in ${seen} ${of}${a ? beside(o, a) : ''}.`, partly: `${kind} ${alive(o) ? 'who' : 'that'} comes and goes: found in ${seen} ${of}, missing in ${none}.`,
         either: `Two ${alive(o) ? 'people' : 'vehicles'} should be here, this one and one right beside ${them}, but the video shows only one. One of the two is missing, and it cannot be told which.`,
         unclear: blind ? `${kind} who may be missing: ${of.replace('of', 'in')} nobody is found here, but others who were pasted into this place were overlooked as well in ${tries - hit} of ${tries} frames.`
-          : `${kind}, and it cannot be told whether this video shows ${them}: what stands here may be a neighbour, or is too unclear.` }[a ? level(a) : 'unclear'] + (again(o) ? ` Drawn back into the video, they are found in ${again(o)[1] || 'none'} of ${again(o)[2]} frames.` : '');
+          : `${kind}, and it cannot be told whether this video shows ${them}: what stands here may be a neighbour, or is too unclear.` }[a ? level(a) : 'unclear'] + (afloat(o) ? ` ${level(a) === 'found' ? `The video lets ${them} ${o.kind === 'Rider' ? 'ride' : 'walk'} on water` : `It shows water where ${alive(o) ? 'they walked' : 'it was'}`}, but the laser scanner of the real car hit solid ground there ${afloat(o).toLocaleString('en')} times.` : '')
+          + (again(o) ? ` Drawn back into the video, they are found in ${again(o)[1] || 'none'} of ${again(o)[2]} frames.` : '');
     } else {
       proof('');
       const out = lost(state.weather), people = out.filter(alive), many = asked.length, are = n => n === 1 ? 'is' : 'are', [there, unsure] = [['found', 'partly'], ['unclear']].map(some => asked.filter(o => some.includes(level(o.asked[state.weather]))).length);
       const who = !people.length ? '' : out.length === 1 ? ', a person' : people.length === out.length ? ', all of them people' : `, ${people.length} of them ${people.length === 1 ? 'a person' : 'people'}`, close = people.length > 1 ? Math.min(...people.map(o => o.beside)) : 0;
       const counts = stage.weathers.map(w => [w, lost(w).length]), [low, high] = [Math.min, Math.max].map(pick => pick(...counts.map(([, n]) => n))), those = n => { const names = counts.filter(([, k]) => k === n).map(([w]) => WHEN[w]); return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]; };
       $('said').textContent = [out.length ? `${out.length} of the ${many} road users that the real car had in plain view ${are(out.length)} not in this video${who}.` : `${there === many ? `All ${many}` : `${there} of the ${many}`} road users that the real car had in plain view ${are(there)} in this video.`,
-        close && `The closest of them should be ${close.toFixed(0)} m from the way of the car.`].filter(Boolean).join(' ');
+        close && `The closest of them should be ${close.toFixed(0)} m from the way of the car.`, floating()].filter(Boolean).join(' ');
       if (state.look === 'real') {
         $('said').textContent = 'This is the real street, as the laser scanner of the car measured it at this very moment. Whoever is red was there, and the video leaves them out.';
         $('more').textContent = 'NVIDIA drew everybody who was there into a plan, as boxes, and Cosmos made the seven videos from it. The scanner knows no colours: these only tell who was found in the video.'; return;
