@@ -1011,6 +1011,7 @@ FURTHER = (2.5, 5.0, 8.0, 11.0, 15.0)  # metres along the road where it looks th
 SEAM = 16  # pixels over which what the frame shows goes over into what others show
 OFTEN = 7  # so many frames say what a place usually looks like
 BLOCK = 12  # cells of a small picture on a side, over which the light of the ground is one
+NEARBY = 9  # cells of a small picture on a side, over which the bounds of light and colour are one
 
 
 @dataclass
@@ -1136,6 +1137,46 @@ def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np
     return out.clip(-1.8, 1.2)
 
 
+def _around(light: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np.ndarray:
+    """The least and the most light and colour that the frame shows itself around every cell, or around the closest
+    one that it shows: 2 x cells x 4. They change little from cell to cell, or their steps would be seen."""
+    from scipy import ndimage
+
+    values, out = _parted(light), np.full((2, len(light), 4), np.inf, np.float32)
+    out[0] = -np.inf
+    for lies in (True, False):
+        mine = cells.lies == lies
+        some = mine & (sure > 0.5)
+        if some.sum() < 30:
+            continue
+        away = np.ones(shape, bool)
+        away[cells.y[some], cells.x[some]] = False
+        closest = tuple(ndimage.distance_transform_edt(away, return_distances=False, return_indices=True))
+        for value, *bounds in zip(values.T, out[0].T, out[1].T, strict=True):
+            for bound, sign in zip(bounds, (1, -1), strict=True):
+                layer = np.full(shape, np.inf, np.float32)
+                layer[cells.y[some], cells.x[some]] = sign * value[some]
+                layer = ndimage.minimum_filter(layer, 5 * NEARBY, mode="nearest")[closest]
+                for _ in range(2):  # over less than the filter before, so that nothing seen lies beyond it
+                    layer = ndimage.uniform_filter(layer, NEARBY, mode="nearest")
+                bound[mine] = sign * layer[cells.y[mine], cells.x[mine]]
+    return out
+
+
+def _parted(colour: np.ndarray) -> np.ndarray:
+    """Logarithms of colours as their light and what is left of each without it."""
+    mean = colour.mean(-1, keepdims=True)
+    return np.concatenate([mean, colour - mean], -1)
+
+
+def _within(theirs: np.ndarray, more: np.ndarray, bounds: np.ndarray) -> np.ndarray:
+    """What to add, but so that nothing gets lighter, darker or more coloured than it was seen there or than what
+    is seen around it now."""
+    was = _parted(theirs)
+    now = _parted(theirs + more).clip(np.minimum(was, bounds[0]), np.maximum(was, bounds[1]))
+    return now[:, :1] + now[:, 1:] - theirs
+
+
 def _gathered(
     memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: tuple, known: tuple, metres: float = 0
 ):
@@ -1157,6 +1198,7 @@ def _gathered(
         return np.nan_to_num(colour - mirrored)
 
     # First in small: every frame with its light changed, until every place was seen a few times.
+    bounds = _around(*known, cells, shape)
     found, times, often = [], np.zeros(len(cells.y), np.float32), 1 if metres else OFTEN
     for f in ([frame] if metres else []) + order:
         if (times < often).mean() < 0.01 or len(found) == 5 * OFTEN:
@@ -1167,6 +1209,7 @@ def _gathered(
             continue
         theirs = _log(seen_by(f, memory.small[f], cells.of(some), spot[some]))
         more = _light(light[some] - theirs, sure[some] * shows[some], cells.of(some), shape)
+        more = _within(theirs, more, bounds[:, some])
         now = shows[some, None] * (1 - sure[some, None])
         light[some] += now * (theirs + more - light[some]) / np.maximum(sure[some, None] + now, 1e-6)
         sure[some] += now[:, 0]
@@ -1333,6 +1376,7 @@ def _from_plates(plates: Sequence[Raised], raised: Raised, some: np.ndarray) -> 
         for v in (raised.picture * clear[..., None], clear)
     )
     here, known = _log(sums / np.maximum(count, 1)), count[:, 0] / COARSE**2
+    bounds = _around(here, known, cells, shape)
 
     def seen_by(plate: Raised, spots: _Spots) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Where in the plate these places are, and how surely it shows them."""
@@ -1347,7 +1391,8 @@ def _from_plates(plates: Sequence[Raised], raised: Raised, some: np.ndarray) -> 
     for plate in plates:
         x, y, match = seen_by(plate, cells)
         theirs = _sample(plate.plate.reshape(*blocks, 3).mean((1, 3), dtype=np.float32), x / COARSE, y / COARSE)
-        small[cells.y, cells.x] = np.c_[_light(here - _log(theirs), known * match, cells, shape), np.ones(len(x))]
+        more = _within(_log(theirs), _light(here - _log(theirs), known * match, cells, shape), bounds)
+        small[cells.y, cells.x] = np.c_[more, np.ones(len(x))]
         x, y, match = seen_by(plate, spots)
         fine = np.flatnonzero(match)
         few = spots.of(fine)

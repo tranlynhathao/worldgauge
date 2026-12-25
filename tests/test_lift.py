@@ -447,6 +447,28 @@ def test_a_frame_of_another_light_goes_on_from_what_is_known():
     assert np.quantile(off[cells.x < 40], 0.9) < 0.04 and off[cells.x < 80].max() < 0.15
 
 
+def test_nothing_gets_lighter_or_more_coloured_than_it_is_seen_anywhere():
+    """At the edge of the bonnet the road mirrors the blue of the sky, and in another frame it is grey. Next to
+    it a bright sky is seen where the other frame shows something dark."""
+    shape, cells = (80, 120), spots((80, 120))
+    grey, blue = np.full(3, 4.4), np.array([3.8, 3.95, 4.25])
+    known = cells.x < 40
+    here, theirs = np.where(known[:, None], blue, 0), np.tile(grey, (len(cells.x), 1))
+    theirs[known & (cells.y > 60)] = 3.2
+    here[known & (cells.y > 60)] = 5.0
+    sure = known.astype(np.float32)
+    more = lift._light(here - theirs, sure, cells, shape)
+    bounds = lift._around(here, sure, cells, shape)
+    seen = lift._parted(here)[known]
+    assert (bounds[0][known] <= seen + 1e-5).all() and (bounds[1][known] >= seen - 1e-5).all()
+    assert max(np.abs(np.diff(bounds.reshape(2, *shape, 4), axis=axis)).max() for axis in (1, 2)) < 0.15
+    kept = lift._within(theirs, more, bounds)
+    np.testing.assert_allclose((theirs + kept)[known], (theirs + more)[known], atol=0.02)
+    filled = (theirs + kept)[~known]
+    assert (theirs + more)[~known].mean(1).max() > 5.1 and filled.mean(1).max() < 5.01
+    assert np.ptp(filled, 1).max() < np.ptp(blue) + 0.01
+
+
 def test_the_light_of_the_road_goes_on_where_nobody_saw_it():
     shape, cells = (96, 180), spots((96, 180))
     light = np.repeat((3 + 0.004 * cells.y + 0.002 * cells.x)[:, None], 3, 1).astype(np.float32)
