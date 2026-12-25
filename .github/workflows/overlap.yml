@@ -5,9 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       streets: { description: Which ones, required: true }
-      what: { description: "whole, away, names", default: '["whole", "away", "names"]' }
+      what: { description: "whole, away, names, lift", default: '["whole", "away", "names"]' }
+      whole: { description: "The run that enlarged the frames", default: "51689289182" }
+      other: { description: "The run that measured and named", default: "51688598982" }
 
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 
 env:
   FINER: https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
@@ -71,3 +73,35 @@ jobs:
       - run: uv run rebuild/repair.py --finer finer.pth --views frames --part ${{ matrix.part }}/4 --out pictures
       - uses: actions/upload-artifact@v7
         with: { name: "whole-${{ matrix.street }}-${{ matrix.part }}", path: pictures, retention-days: 14 }
+
+  lift:
+    name: Lift ${{ matrix.street }}
+    if: contains(inputs.what, 'lift')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { street: "${{ fromJSON(inputs.streets) }}" } }
+    env: { STREET: "${{ matrix.street }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - run: uv pip install scipy==1.16.3
+      - run: jq -r --arg name "${STREET%-*}" --arg weather "${STREET##*-}" "$WHICH" web/streets.json >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v7
+        with: { run-id: "${{ inputs.whole }}", github-token: "${{ github.token }}", pattern: "whole-${{ matrix.street }}-*", path: given/whole, merge-multiple: true }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "${{ inputs.other }}", github-token: "${{ github.token }}", pattern: "away-${{ matrix.street }}-*", path: given/away, merge-multiple: true }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "${{ inputs.other }}", github-token: "${{ github.token }}", pattern: "names-${{ matrix.street }}-*", path: given/names, merge-multiple: true }
+      - run: |
+          curl -sSfL --retry 5 -o lama.onnx https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx
+          echo "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6  lama.onnx" | sha256sum -c
+          ls given/* | head -20; nproc; free -g
+      - run: OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --no-sync worldgauge lift $VIDEO --given given --painter lama.onnx --parts "$(nproc)" --out out
+      - run: |
+          for which in inside behind; do uv run rebuild/film.py out/$which out/views/$which "$STREET.$which.film" --moving; done
+          mkdir -p look && for f in 000 010 020 030 040 050 060 070 080 090 100 110 120; do cp out/behind/$f.jpg look/; done; cp out/inside/060.jpg look/inside-060.jpg
+      - uses: actions/upload-artifact@v7
+        with: { name: "films-${{ matrix.street }}", path: "*.film", retention-days: 14 }
+      - uses: actions/upload-artifact@v7
+        with: { name: "look-${{ matrix.street }}", path: look, retention-days: 14 }

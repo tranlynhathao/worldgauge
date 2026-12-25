@@ -72,6 +72,10 @@ def table(lens: Lens) -> dict:
     }
 
 
+# How far the way of the car goes on after the last frame. The viewer draws the car ahead of the camera that filmed.
+ONWARD = 12.0
+
+
 def _poses(scene: Scene, ids: list[str]) -> np.ndarray:
     poses = np.full((len(ids) + 1, FRAMES, 3, 4), np.nan, "<f4")
     for frame in range(FRAMES):
@@ -216,5 +220,7 @@ def write(
     ]
     stage = {"clip": scene.clip, "chunk": scene.chunk, "frames": FRAMES, "rate": RATE, "size": [WIDTH, HEIGHT]}
     stage |= {"weathers": weathers, "lens": table(scene.lens), "points": points, "map": plan, "objects": objects}
+    ways = scene.onward(ONWARD)
+    stage["onward"] = np.c_[ways[:, :3, 3], np.arctan2(ways[:, 1, 2], ways[:, 0, 2])].round(3).tolist()
     (out / "stage.json").write_text(json.dumps(stage))
     return ids

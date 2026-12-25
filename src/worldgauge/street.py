@@ -43,9 +43,6 @@ _MOVABLE = _PEOPLE + _VEHICLES
 _BONNET, _SIGN = 1, 7
 
 
-TRIAL: dict = {}
-
-
 @dataclass
 class Cloud:
     """Gaussians. `thing` says which of the street's things each belongs to."""
@@ -865,7 +862,6 @@ def build(
     classes: np.ndarray,
     frames: Mapping[int, np.ndarray],
     earth: Ground,
-    away: np.ndarray | None = None,
 ) -> Street:
     """Sorts out what the network gave. `classes` are those of Cityscapes for its pixels, and `earth` is the ground
     as the real drive measured it."""
@@ -897,24 +893,11 @@ def build(
         reach = np.linalg.norm(position - seen_from, axis=-1)
         # The ground is where the LiDAR measured it. The network has it higher or lower by some decimetres.
         flat = np.isin(what, _GROUND) & ~bonnet
-        true = earth.meets(pose[:3, 3], (rays @ pose[:3, :3].T)[flat.ravel()])
-        moved = np.ones((HIGH, WIDE), np.float32)
-        if away is not None:
-            near = (true > 5) & (true < 40) & np.isfinite(away[j][flat])
-            scale = np.median(true[near] / away[j][flat][near])
-            spread = np.median(np.abs(np.log(true[near] / away[j][flat][near] / scale)))
-            print("key", int(frame), "scale", round(float(scale), 3), "spread", round(float(spread), 3), int(near.sum()))
-            moved = np.where(np.isfinite(away[j]) & (what != _SKY) & ~bonnet, away[j] * scale / reach, 1).astype(np.float32)
-            if TRIAL.get("only"):  # where the two disagree
-                moved = np.where(np.abs(np.log(moved)) > float(TRIAL["only"]), moved, 1).astype(np.float32)
-        further = true / reach[flat]
-        moved[flat] = np.where((further > 0.5) & (further < 2), further, moved[flat])
-        position[:] = seen_from + (position - seen_from) * moved[..., None]
-        given["size"][j] *= moved[..., None]
-        reach = reach * moved
-        if TRIAL.get("floor"):
-            stands = ~np.isin(what, (*_GROUND, _SKY)) & ~bonnet & (np.abs(np.log(moved)) > float(TRIAL.get("from", 0.2)))
-            opacity[stands] = np.maximum(opacity[stands], float(TRIAL["floor"]))
+        further = earth.meets(pose[:3, 3], (rays @ pose[:3, :3].T)[flat.ravel()]) / reach[flat]
+        further = np.where((further > 0.5) & (further < 2), further, 1).astype(np.float32)
+        position[flat] = seen_from + (position[flat] - seen_from) * further[:, None]
+        given["size"][j][flat] *= further[:, None]
+        reach[flat] *= further
         torn = _torn(position - seen_from, what == _SKY) & ~np.isin(what, _THIN)
         opacity *= _airy(what, frames[frame][row, column].reshape(HIGH, WIDE, 3).astype(np.float32) / 255)
         pulled = _pulled(reach, what).ravel()

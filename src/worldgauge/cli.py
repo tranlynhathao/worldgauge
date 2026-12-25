@@ -22,6 +22,7 @@ from worldgauge import (
     detect,
     judge,
     lidar,
+    lift,
     overlap,
     paste,
     repair,
@@ -532,6 +533,20 @@ def _complete(args: argparse.Namespace) -> None:
     stage.film(map(paste.over, old, layers), new, quality=14)
 
 
+def _ground(scene: Scene) -> lidar.Ground:
+    way = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
+    return lidar.Ground.under(np.concatenate([lidar.still(s, scene) for s in lidar.along(scene)]), way)
+
+
+def _lift(args: argparse.Namespace) -> None:
+    store = cosmos.Store(args.data)
+    [(video, path)] = _videos(args, store).items()
+    scene = store.scene(video.clip, video.chunk)
+    light = np.stack([frame[480:].mean(-1) for _, frame in detect.frames(path, range(0, FRAMES, 3))])
+    given = lift.Given.read(args.given, scene, _ground(scene), lift.lowered(light))
+    lift.write(given, lift.Painter(args.painter) if args.painter else None, args.out, args.parts)
+
+
 def _rebuild(args: argparse.Namespace) -> None:
     """The fit does not see every tenth frame. Those tell how well it went."""
     from PIL import Image
@@ -542,10 +557,8 @@ def _rebuild(args: argparse.Namespace) -> None:
     unseen = set(range(5, FRAMES, 10)) - set(street.KEYS)
     frames = dict(detect.frames(path, sorted({*range(0, FRAMES, 2), *map(int, street.KEYS), *unseen})))
     classes, scene = street.outlined(street.classes(frames), frames), store.scene(video.clip, video.chunk)
-    way = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
-    earth = lidar.Ground.under(np.concatenate([lidar.still(s, scene) for s in lidar.along(scene)]), way)
     with np.load(args.network) as rebuilt:
-        world = street.build(scene, rebuilt, classes, frames, earth)
+        world = street.build(scene, rebuilt, classes, frames, _ground(scene))
     kept = {f: frames.pop(f) for f in unseen}
     before = street.likeness(world, kept)
 
@@ -797,13 +810,25 @@ def main() -> None:
     whole = commands.add_parser(
         "complete", help="write one video with those in it whom it leaves out, for a folder like that of --data"
     )
-    for command in (given, again, every, above, whole):
+    higher = commands.add_parser(
+        "lift", help="draw one video as a camera above the one that filmed would have seen it: needs scipy"
+    )
+    for command in (given, again, every, above, whole, higher):
         command.add_argument("--sample", type=Path, required=True)
         command.add_argument("--clip", required=True, help="the start of its name is enough")
         command.add_argument("--chunk", type=int, choices=(0, 1), required=True)
         command.add_argument("--weather", choices=cosmos.WEATHERS, required=True)
         command.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
         command.add_argument("--out", type=Path, required=True)
+    higher.add_argument(
+        "--given",
+        type=Path,
+        required=True,
+        help="a folder with `whole`, `away` and `names`, which `rebuild/{repair,away,names}.py` write",
+    )
+    higher.add_argument("--painter", type=Path, help="LaMa as an ONNX file, for what no frame shows")
+    higher.add_argument("--parts", type=int, default=1, help="how many processes")
+    higher.set_defaults(run=_lift)
     given.set_defaults(run=_prepare)
     every.set_defaults(run=_frames)
     again.add_argument("--network", type=Path, required=True, help="the output of `rebuild/network.py`")

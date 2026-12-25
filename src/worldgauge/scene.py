@@ -92,6 +92,16 @@ class Scene:
         name = f"{self._label(frame):06}.pose.{CAMERA}.npy"
         return np.load(io.BytesIO(self._poses[name]), allow_pickle=False).astype(float)
 
+    def onward(self, far: float) -> np.ndarray:
+        """Where the camera goes on to after the last frame, until it is that many metres further or the drive ends."""
+        spots = [self.camera_pose(FRAMES - 1)]
+        for label in range(FRAMES * (self.chunk + 1), 10**6):
+            kept = self._poses.get(f"{label:06}.pose.{CAMERA}.npy")
+            if kept is None or np.linalg.norm(spots[-1][:3, 3] - spots[0][:3, 3]) > far:
+                break
+            spots.append(np.load(io.BytesIO(kept), allow_pickle=False).astype(float))
+        return np.array(spots[1:]).reshape(-1, 4, 4)
+
     def objects(self, frame: int) -> list[Object]:
         if frame not in self._cached:
             labels = json.loads(self._objects[f"{self._label(frame):06}.all_object_info.json"])
