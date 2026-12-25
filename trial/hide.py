@@ -24,11 +24,11 @@ HIDES, SOURCE = (0.10, 0.20), Path(lift.__file__).read_text()
 
 def slopes(times):
     """The bounds may change so many times as much from cell to cell."""
-    return [("SLOPES = (0.004, 0.01, 0.01, 0.01)", f"SLOPES = ({0.004 * times}, {0.01 * times}, {0.01 * times}, {0.01 * times})")]
+    return [("SLOPES = (0.0016, 0.004, 0.004, 0.004)", f"SLOPES = ({0.004 * times}, {0.01 * times}, {0.01 * times}, {0.01 * times})")]
 
 
 CHANGES = {
-    "slopes": [], "slopes0.4": slopes(0.4), "slopes2.5": slopes(2.5),
+    "slopes0.4": [], "slopes0.12": slopes(0.12), "slopes0": slopes(0),
     "free": [("    return now[:, :1] + now[:, 1:] - theirs\n", "    return more\n")],
 }
 MODULES = {}

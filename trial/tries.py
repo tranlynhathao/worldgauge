@@ -34,11 +34,26 @@ print("memory", round(time.time() - start), "s", flush=True)
 painter = lift.Painter(Path(weights))
 
 
+going, noted = lift._going_on, {}
+
+
+def note(told, kinds, own, what, known):
+    """What the other frames say of the gaps, kept for a look."""
+    out = going(told, kinds, own, what, known)
+    noted.update(told=told, kinds=kinds, close=own, what=what, back=known, going=out)
+    return out
+
+
+lift._going_on = note
+
+
 def draw(f):
-    return lift.above(memory, lift.look(given, f, steady), f, True)
+    return lift.above(memory, lift.look(given, f, steady), f, True), noted
 
 
-for one in lift._each(draw, wanted, parts):
+for one, small in lift._each(draw, wanted, parts):
+    small = {k: v.astype(np.float16) if v.dtype.kind == "f" else v for k, v in small.items()}
+    np.savez_compressed(out / f"{one.frame:03}.npz", behind=one.behind.astype(np.float16), lies=one.lies, **small)
     f = one.frame
     done = lift.finished(one, (), painter)
     Image.fromarray(done.picture).save(out / f"{f:03}.jpg", quality=93, subsampling=0)

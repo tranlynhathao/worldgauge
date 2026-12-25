@@ -1028,6 +1028,9 @@ def raised(view: Look, up: float = LIFT, top: float = ABOVE) -> tuple[np.ndarray
     joined = (same & (thing[1:] > 0)) | (same & (np.abs(step) < 0.25)) | (np.abs(step) < 0.02)
     joined &= (thing[1:] > 0) | (row[1:] - row[:-1] < 4 * ring.part)  # else something is hidden between them
     joined |= (thing[:-1] > 0) & (thing[1:] == 0) & (view.what[1:] == GROUND) & (np.abs(step) < 0.35)
+    # Nor does a crack open between two things that touch, but for a parked car: other frames show more of it.
+    parked = np.isin(thing, [*view.still])
+    joined |= (thing[:-1] > 0) & ~parked[:-1] & (thing[1:] > 0) & (np.abs(step) < 0.2)
     joined &= view.known[1:] & view.known[:-1] & (row[1:] > row[:-1])
     used = known[1:] & known[:-1]  # the rest is not shown, but it hides what is behind it all the same
     for i in range(len(far) - 1):
@@ -1182,7 +1185,7 @@ FURTHER = (2.5, 5.0, 8.0, 11.0, 15.0)  # metres along the road where it looks th
 SEAM = 16  # pixels over which what the frame shows goes over into what others show
 OFTEN = 7  # so many frames say what a place usually looks like
 BLOCK = 12  # cells of a small picture on a side, over which the light of the ground is one
-SLOPES = (0.004, 0.01, 0.01, 0.01)  # by which the bounds of light and of colour may change from cell to cell
+SLOPES = (0.0016, 0.004, 0.004, 0.004)  # by which the bounds of light and of colour may change from cell to cell
 STEP = 0.15  # so much closer, in the logarithm of the distance, is something else in front
 REACH = 64  # pixels beside something closer in which the network's distances run into it
 AROUND = (2, 4, 6, 9, 13, 18, 24, 32)  # so many frames before and after tell what stands behind somebody
@@ -1280,7 +1283,7 @@ def _behind(
     told = _going_on(told, kinds, close, what, back)
     # But a gap shows what is behind the closest thing beside it, and never that thing itself.
     near = ndimage.minimum_filter(np.where(known, close, np.inf), 9)
-    there &= (told > near + STEP) | (far < told + STEP) | np.isinf(near)
+    there &= (told > near + 2 * STEP) | (far < told + STEP) | np.isinf(near)
     even = (kinds == GROUND) & (np.abs(flat - told) < 0.2)  # the ground was measured
     far, lies = np.where(there, np.where(even, flat, told), far), np.where(there, kinds == GROUND, lies)
     # A cell right beside a gap goes with it if it is closer, or what is in front would run into the gap.
@@ -1355,8 +1358,8 @@ def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np
 
 def _around(light: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np.ndarray:
     """The least and the most light and colour that the frame shows itself around every cell: 2 x cells x 4. They
-    change by no more than `SLOPES` from one cell to the next, or their steps would be seen, and go on smoothly
-    where it shows nothing."""
+    change by no more than `SLOPES` from one cell to the next, or their steps would be seen, also where they go on
+    into what it does not show."""
     values, out = _parted(light), np.full((2, len(light), 4), np.inf, np.float32)
     out[0] = -np.inf
     for lies in (True, False):
@@ -1369,8 +1372,8 @@ def _around(light: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) ->
         for sign, bounds in zip((1, -1), out, strict=True):
             least = np.full((*shape, 4), np.inf, np.float32)
             least[cells.y[some], cells.x[some]] = sign * values[some]
-            least = np.where(known > 0, _sloped(least, SLOPES), 0)
-            bounds[mine] = sign * spread(least, known)[cells.y[mine], cells.x[mine]]
+            least = spread(np.where(known > 0, _sloped(least, SLOPES), 0), known)
+            bounds[mine] = sign * _sloped(least, SLOPES)[cells.y[mine], cells.x[mine]]
     return out
 
 
@@ -1659,7 +1662,7 @@ def above(
     beside, at = ndimage.distance_transform_edt(~gap, return_indices=True)
     far, flat = _deepest(behind, lies, gap, close, known & (view.what[i, j] == GROUND))
     same = np.abs(far - _larger(behind)) < STEP  # what shows the same as its cell
-    band = ~gap & ~front & (beside < SEAM) & (far > far[tuple(at)] - STEP)
+    band = ~gap & ~front & (beside < SEAM) & (sky | (far > far[tuple(at)] - STEP))
     need = ndimage.binary_dilation(gap.reshape(shape[0], COARSE, shape[1], COARSE).any((1, 3)), iterations=10)
     cells = _spots(view.ring, need, behind, lies, up, top)
     pixels = _spots(view.ring, gap | band, far, flat, up, top)
