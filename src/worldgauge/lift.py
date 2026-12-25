@@ -639,6 +639,31 @@ def _missed(off: np.ndarray, measured: np.ndarray) -> np.ndarray:
     return spread(np.where(foot, off, 0)[..., None], foot[..., None].astype(np.float32))[..., 0]
 
 
+def _as_far_as(far, said, off, rest, stands, measured, slope: np.ndarray, px: float) -> np.ndarray:
+    """How far the network is off for the ground that was not measured (`rest`). What stands on it, like a boat on
+    the water, was placed by itself (`far`): from where the ground was measured to there it goes over evenly from
+    the one (`off`) to the other, or a gap would open below the boat."""
+    from scipy import ndimage
+
+    y, x = np.nonzero(rest[1:] & stands[:-1])
+    reach, down = max(1, round(8 * px)), np.maximum(-slope, 0.004)
+    above, below = np.maximum(y - reach, 0), np.minimum(y + 1 + reach, len(far) - 1)
+    # Where the network sees a step the one hides the foot of the other, or hangs in front of it.
+    step, even = said[above, x] - said[below, x], np.log(down[below] / down[y + 1])
+    foot = stands[above, x] & (rest | measured)[below, x] & (step > -2 * STEP) & (step < even + 2 * STEP)
+    if not foot.any():
+        return off
+    y, x = y[foot], x[foot]
+    more, known = np.zeros_like(far), np.zeros(far.shape, bool)
+    more[y + 1, x], known[y + 1, x] = far[y, x] - said[y + 1, x], True
+    more = spread(more[..., None], known[..., None].astype(np.float32))[..., 0]
+    if not measured.any():
+        return more
+    one, other = (ndimage.distance_transform_edt(~v) for v in (measured, known))
+    share = one / np.maximum(one + other, 1e-6)
+    return off * (1 - share) + more * share
+
+
 def _faded(true: np.ndarray, what: np.ndarray, thing: np.ndarray, found: list, px: float) -> tuple[list, list]:
     """In thick fog lamps, lights and signs belong to what is seen around them, as the glow around a light does.
     What is left of the things that were found, and for every post that is seen to stand on the road its pixels,
@@ -676,17 +701,26 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     """How far away everything in one frame is: the ground where it was measured, cars, people and posts each as
     one thing, and the sky as far as what is below it, so that it moves along and is torn nowhere."""
     ring, what, whose, colour = _parts(given, frame, part)
-    far, px = _said(given, frame, steady, ring, what), 1 / part
-    true = _road(ring, given.earth, what, far)
-    measured = (what == GROUND) & np.isfinite(true)
-    stands = np.isin(what, STANDING if steady.thick else (TREE, BUILT))
+    said, px = _said(given, frame, steady, ring, what), 1 / part
+    far, true = said.copy(), _road(ring, given.earth, what, said)
+    ground, stands = what == GROUND, np.isin(what, STANDING if steady.thick else (TREE, BUILT))
+    measured = ground & np.isfinite(true)
     if steady.tables is not None:
         far[stands] += parallax.taken(steady.placed[frame], steady.tables[frame], far, stands)
+    if steady.shift is not None:
+        size = steady.shift.shape[2] / far.shape[1]
+        y, x = (np.indices(far.shape) + 0.5) * size
+        more = _sample(steady.shift[frame].astype(np.float32), x, y)
+        far = np.where(np.isin(what, (TREE, BUILT)), far + more, far)
     if steady.thick:
-        far = np.where(stands, far, far + _missed(true - far, measured))
+        off = _missed(true - said, measured)
+        far = np.where(stands, far, far + off)
     elif measured.any():  # where it was not measured the ground goes on from where it was
-        off = spread(np.where(measured, true - far, 0)[..., None], 1.0 * measured[..., None])[..., 0]
-        far += np.where(what == GROUND, off, 0).astype(np.float32)
+        off = spread(np.where(measured, true - said, 0)[..., None], 1.0 * measured[..., None])[..., 0]
+    else:
+        off = np.zeros_like(far)
+    if (rest := ground & ~measured).any():
+        far[rest] = (said + _as_far_as(far, said, off, rest, stands, measured, ring.slope, px))[rest]
     far[measured] = true[measured]
     pairs = given.owners[frame].astype(int) * 8 + GROUPS[given.names[frame]]
     group = np.bincount(pairs.ravel(), minlength=2048).reshape(256, 8).argmax(1)
@@ -694,10 +728,6 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     thing, found = _single(what, whose, group, given.posts(frame, part))
     found, posts = _faded(true, what, thing, found, px) if steady.thick else (found, [])
     if steady.shift is not None:
-        size = steady.shift.shape[2] / far.shape[1]
-        y, x = (np.indices(far.shape) + 0.5) * size
-        more = _sample(steady.shift[frame].astype(np.float32), x, y)
-        far = np.where(np.isin(what, (TREE, BUILT)), far + more, far)
         told, share, wood = (_sample(v.astype(np.float32), x, y) for v in steady.beside[frame])
         further = np.isin(what, (GROUND, BUILT)) | ((what == TREE) & (wood > 0.5))
         far = np.where(further & ~measured, far + np.maximum(told - far, 0) * share, far)
@@ -865,6 +895,35 @@ def _passed(given: Given, small: Sequence[Glance], long: np.ndarray, frame: int)
             fit += parallax.alike(here.light, np.where(inside, _sample(light, x, y), np.nan)) / len(others)
     usual = parallax.votes(here.far, fits, here.kind > 0, here.off)
     return *usual, parallax.of_each(here.far, fits, here.kind)
+
+
+def _together(
+    given: Given, small: Sequence[Glance], own: Sequence[np.ndarray], feet: Sequence[np.ndarray], frame: int
+) -> np.ndarray:
+    """The votes on how far away trees and buildings are in one frame, and with them those of the frames around it
+    on the same places in the world, so that nothing jumps from one frame to the next."""
+    here, ring = small[frame], Ring(given.scene, frame, COARSE)
+    stands = here.kind > 0
+    rays, far, kind = ring.rays[stands], here.far[stands], here.kind[stands]
+    out, much = parallax.standing(here.far, here.kind, own[frame], feet[frame]), 1.0
+    for k in (-4, -3, -2, -1, 1, 2, 3, 4):
+        if not 0 <= (f := frame + k) < len(small):
+            continue
+        there, other = small[f], Ring(given.scene, f, COARSE)
+        votes = parallax.standing(there.far, there.kind, own[f], feet[f])
+        much += (weight := 1 - abs(k) / 5)
+        for all_, more in zip(out, parallax.MORE, strict=True):
+            x, y, along = seen(other, ring.eye + rays * np.exp(far + np.float32(more))[:, None])
+            some = (x > 0) & (y > 0) & (x < there.far.shape[1]) & (y < there.far.shape[0]) & (along > 1)
+            i, j = (np.where(some, v, 0).astype(int) for v in (y, x))
+            step = (np.log(np.maximum(along, 1)) - there.far[i, j] - parallax.MORE[0]) / np.diff(parallax.MORE[:2])
+            low = np.floor(step).astype(int)
+            some &= (there.kind[i, j] == kind) & (low >= 0) & (low < len(votes) - 1)
+            low, i, j, part = low[some], i[some], j[some], (step - low)[some]
+            told = np.zeros(len(far), np.float32)
+            told[some] = weight * (votes[low, i, j] * (1 - part) + votes[low + 1, i, j] * part)
+            all_[stands] += told
+    return out / much
 
 
 def _agreed(looks: Sequence[Look], frame: int, others: Iterable[int] = (-6, -4, -2, 2, 4, 6)) -> np.ndarray:
@@ -1052,7 +1111,10 @@ def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.n
     if (zone := some & (closest < far - 0.25)).any():
         away = ndimage.distance_transform_edt(~np.isfinite(things))
         share = np.where(zone, ((reach - away) / (reach / 4)).clip(0, 1), 0)
-        share *= (ndimage.distance_transform_edt(np.pad(known, 1, mode="edge"))[1:-1, 1:-1] / 4).clip(0, 1)
+        lies = view.what == GROUND
+        for mine in (lies, ~lies & ~np.isfinite(things)):  # less towards where nobody tells, within one of the two
+            if (none := mine & ~known).any():
+                share[mine] *= (ndimage.distance_transform_edt(~none)[mine] / 4).clip(0, 1)
     rest = (view.what == TREE) & ~wood
     share[wood] = (ndimage.distance_transform_edt(~rest)[wood] / reach).clip(0, 1) if rest.any() else 1
     at = _nearest(some)  # up to the outlines of everything else
@@ -1097,15 +1159,15 @@ def _tables(given: Given, steady: Steady, parts: int) -> tuple[np.ndarray, np.nd
         near = (1 - np.abs(np.arange(FRAMES) - f) / 7).clip(0, 1).astype(np.float32)
         tables.append(parallax.settled(*(np.tensordot(near / near.sum(), v, 1) for v in votes)))
     slope = Ring(given.scene, 0, COARSE).slope
+    feet = [parallax.feet(v.far, v.kind > 0, v.off, slope) for v in small]
 
     def placed(f: int) -> np.ndarray:
-        far, off, kind, _ = small[f]
-        stands = kind > 0
-        usual, foot = parallax.told(tables[f], far, stands), parallax.feet(far, stands, off, slope)
-        more = parallax.placed(far, kind, own[f], usual, foot)
-        return np.stack([np.where(stands, far, np.nan), more]).astype(np.float16)
+        far, _, kind, _ = small[f]
+        usual = parallax.told(tables[f], far, kind > 0)
+        more = parallax.placed(far, kind, _together(given, small, own, feet, f), usual)
+        return np.stack([np.where(kind > 0, far, np.nan), more]).astype(np.float16)
 
-    return np.stack(tables), np.stack(list(map(placed, frames)))
+    return np.stack(tables), np.stack(list(_each(placed, frames, parts)))
 
 
 def steadied(given: Given, parts: int = 1) -> tuple[Steady, list[Look]]:
@@ -1386,6 +1448,21 @@ def _finer(small: np.ndarray, spots: _Spots, order: int = 1) -> np.ndarray:
     return _sample(small, (spots.x + 0.5) / COARSE, (spots.y + 0.5) / COARSE, order)
 
 
+def _reached(flat: np.ndarray, gap: np.ndarray, seen_: np.ndarray, slope: np.ndarray) -> np.ndarray:
+    """Which of the measured ground (`flat`, the logarithm of its distance) goes on into the gaps without a step
+    from where the frame shows it as it was measured. As for `_road`, the video may have something else there."""
+    from scipy import ndimage
+
+    some, down = gap | seen_, np.log(np.maximum(-slope, 0.012))
+    rise = flat[:-1] - flat[1:] - np.diff(down)[:, None]  # more than on a road without a step
+    links = np.zeros((2 * len(some) - 1, 2 * some.shape[1] - 1), bool)  # every cell, and what joins it to the next
+    links[::2, ::2] = some
+    links[1::2, ::2] = some[1:] & some[:-1] & (np.abs(rise) < 2 * STEP)
+    links[::2, 1::2] = some[:, 1:] & some[:, :-1] & (np.abs(np.diff(flat, axis=1)) < 0.2)
+    part = ndimage.label(links)[0][::2, ::2]
+    return some & (np.bincount(part[seen_], minlength=part.max() + 1) > 3)[part]
+
+
 def _behind(
     memory: Memory, view: Look, frame: int, row: np.ndarray, column: np.ndarray, close: np.ndarray, up, top
 ):
@@ -1423,12 +1500,13 @@ def _behind(
     flat, down = np.full((high, wide), np.inf), slope < -0.012
     flat[down] = earth.meets(eye, ways[down].reshape(-1, 3)).reshape(-1, wide)
     level = eye[2] - float(earth.level(view.ring.eye[None])[0])
-    flat = np.where(np.isfinite(flat), flat, np.where(down, level / np.maximum(-slope, 0.012), 400)[:, None])
-    flat = np.log(flat.clip(1, 400))
-    if (shown := back & (what == GROUND)).any():  # it goes on from what the frame shows of it around the gap
-        plain = np.log(level / np.maximum(-slope, 0.012))[:, None]
-        more = spread(np.where(shown, close - plain, 0)[..., None], shown[..., None].astype(np.float32))[..., 0]
-        flat = np.where(np.abs(flat - plain - more) < STEP, flat, plain + more)
+    plain = np.log(level / np.maximum(-slope, 0.012))[:, None]
+    measured, flat = np.isfinite(flat), np.log(flat.clip(1, 400))
+    if (shown := back & (what == GROUND)).any():  # elsewhere it goes on from what the frame shows around it
+        measured = _reached(flat, measured & ~back, measured & shown & (np.abs(flat - close) < 0.1), slope)
+        shares = shown[..., None].astype(np.float32)
+        plain = plain + spread(np.where(shown, close - plain, 0)[..., None], shares)[..., 0]
+    flat = np.where(measured, flat, plain).clip(0, np.log(400))
     lies = np.where(back, what == GROUND, (flat < wall + 0.03) | ground)
     far = np.where(back, close, np.where(lies, flat, wall)).astype(np.float32)
     # Better than all of this is what other frames show there.
