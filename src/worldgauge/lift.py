@@ -1418,6 +1418,21 @@ def _finer(small: np.ndarray, spots: _Spots, order: int = 1) -> np.ndarray:
     return _sample(small, (spots.x + 0.5) / COARSE, (spots.y + 0.5) / COARSE, order)
 
 
+def _reached(flat: np.ndarray, gap: np.ndarray, seen_: np.ndarray, slope: np.ndarray) -> np.ndarray:
+    """Which of the measured ground (`flat`, the logarithm of its distance) goes on into the gaps without a step
+    from where the frame shows it as it was measured. As for `_road`, the video may have something else there."""
+    from scipy import ndimage
+
+    some, down = gap | seen_, np.log(np.maximum(-slope, 0.012))
+    rise = flat[:-1] - flat[1:] - np.diff(down)[:, None]  # more than on a road without a step
+    links = np.zeros((2 * len(some) - 1, 2 * some.shape[1] - 1), bool)  # every cell, and what joins it to the next
+    links[::2, ::2] = some
+    links[1::2, ::2] = some[1:] & some[:-1] & (np.abs(rise) < 2 * STEP)
+    links[::2, 1::2] = some[:, 1:] & some[:, :-1] & (np.abs(np.diff(flat, axis=1)) < 0.2)
+    part = ndimage.label(links)[0][::2, ::2]
+    return some & (np.bincount(part[seen_], minlength=part.max() + 1) > 3)[part]
+
+
 def _behind(
     memory: Memory, view: Look, frame: int, row: np.ndarray, column: np.ndarray, close: np.ndarray, up, top
 ):
@@ -1455,12 +1470,13 @@ def _behind(
     flat, down = np.full((high, wide), np.inf), slope < -0.012
     flat[down] = earth.meets(eye, ways[down].reshape(-1, 3)).reshape(-1, wide)
     level = eye[2] - float(earth.level(view.ring.eye[None])[0])
-    flat = np.where(np.isfinite(flat), flat, np.where(down, level / np.maximum(-slope, 0.012), 400)[:, None])
-    flat = np.log(flat.clip(1, 400))
-    if (shown := back & (what == GROUND)).any():  # it goes on from what the frame shows of it around the gap
-        plain = np.log(level / np.maximum(-slope, 0.012))[:, None]
-        more = spread(np.where(shown, close - plain, 0)[..., None], shown[..., None].astype(np.float32))[..., 0]
-        flat = np.where(np.abs(flat - plain - more) < STEP, flat, plain + more)
+    plain = np.log(level / np.maximum(-slope, 0.012))[:, None]
+    measured, flat = np.isfinite(flat), np.log(flat.clip(1, 400))
+    if (shown := back & (what == GROUND)).any():  # elsewhere it goes on from what the frame shows around it
+        measured = _reached(flat, measured & ~back, measured & shown & (np.abs(flat - close) < 0.1), slope)
+        shares = shown[..., None].astype(np.float32)
+        plain = plain + spread(np.where(shown, close - plain, 0)[..., None], shares)[..., 0]
+    flat = np.where(measured, flat, plain).clip(0, np.log(400))
     lies = np.where(back, what == GROUND, (flat < wall + 0.03) | ground)
     far = np.where(back, close, np.where(lies, flat, wall)).astype(np.float32)
     # Better than all of this is what other frames show there.
