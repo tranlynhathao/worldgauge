@@ -2,6 +2,7 @@
 
 import json
 from functools import lru_cache
+from itertools import cycle
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,8 +14,8 @@ from worldgauge import lidar, lift
 from worldgauge.scene import HEIGHT, WIDTH, Object
 
 COUNT, STEP = 13, 0.75  # frames, and metres from one to the next
-ROAD, WALL, SKY, WALKER, CAR = 0, 2, 10, 11, 13  # the classes of what is in it
-FULL = {name: getattr(lift, name) for name in ("WIDE", "HIGH", "FOCAL", "FRAMES", "WINDOWS", "mirrors")}
+ROAD, WALL, PALM, SKY, WALKER, CAR = 0, 2, 8, 10, 11, 13  # the classes of what is in it
+FULL = {name: getattr(lift, name) for name in ("WIDE", "HIGH", "FOCAL", "REACH", "FRAMES", "WINDOWS", "mirrors")}
 
 
 class Lane(Road):
@@ -71,6 +72,38 @@ class Lane(Road):
         return away, (colour * light).clip(0, 255), what
 
 
+class Palms(Lane):
+    """The same at night, with a dark trunk that leans before the wall, which is lit."""
+
+    def __init__(self, foot: float, lean: float):
+        super().__init__()
+        self.foot, self.lean = foot, lean
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
+        away, colour, what = super().cast(eye, rays, frame, *how, **more)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            to = np.where(rays[:, 0] > 0, (17 - eye[0]) / rays[:, 0], np.inf)
+            _, y, z = (eye + rays * to[:, None]).T
+            trunk = (to < away) & (np.abs(y - self.foot - self.lean * z) < 0.25) & (z < 7)
+        colour[what == SKY], colour[trunk] = (20, 25, 35), (30, 28, 15)
+        return np.where(trunk, to, away), colour, np.where(trunk, PALM, what)
+
+
+class Shade(Lane):
+    """The one who walks does so under the crown of a tree, and behind are a low wall and the sky."""
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
+        away, colour, what = super().cast(eye, rays, frame, *how, **more)
+        high = eye[2] + rays[:, 2] * np.where(what == WALL, away, 0) > 2.5
+        away[high], colour[high], what[high] = np.inf, (140, 170, 230), SKY
+        with np.errstate(divide="ignore", invalid="ignore"):
+            to = np.where(rays[:, 0] > 0, (14 - eye[0]) / rays[:, 0], np.inf)
+            _, y, z = (eye + rays * to[:, None]).T
+            crown = (to < away) & (np.abs(y + 3) < 2.5) & (z > 2.6 + 0.25 * np.sin(5 * y)) & (z < 9)
+        colour[crown & ~(np.sin(9 * y) * np.sin(9 * z) > 0.8)] = 25, 35, 20  # the sky shines through it
+        return np.where(crown, to, away), colour, np.where(crown, PALM, what)
+
+
 class Frames:
     """The frames of the video, painted when they are asked for. `light` makes some of them darker."""
 
@@ -94,7 +127,7 @@ class Frames:
 @pytest.fixture(scope="module")
 def small():
     """Everything four times smaller, only a few frames, and a dry road."""
-    sizes = {"WIDE": 544, "HIGH": 312, "FOCAL": 272 / lift.SIDE, "FRAMES": COUNT, "WINDOWS": 1}
+    sizes = {"WIDE": 544, "HIGH": 312, "FOCAL": 272 / lift.SIDE, "REACH": 16, "FRAMES": COUNT, "WINDOWS": 1}
     with pytest.MonkeyPatch.context() as patch:
         for name, value in {**sizes, "mirrors": lambda frames: False}.items():
             patch.setattr(lift, name, value)
@@ -193,6 +226,83 @@ def test_what_was_painted_goes_on_in_the_light_of_each_frame(small, before, now,
         )
         done = lift.finished(less, [plate]).picture
         assert alike(done, seen, hole & fine) > 27, kind
+
+
+WAVERS, CLOSER = (1.06, 1, 0.94, 1.03, 0.97), 9 * (1.05,) + (0.8,) + 3 * (1.05,)  # how far away a trunk seems
+
+
+@pytest.mark.parametrize("foot, lean", [(-1, 0.4), (-1, -0.4), (-6, 0.4), (-6, -0.4)])
+@pytest.mark.parametrize("seems", [WAVERS, CLOSER])
+def test_a_trunk_that_leans_keeps_its_edges(small, foot, lean, seems):
+    """Beside it the wall comes to light, and it is no gap between leaves, though it is as dark as the sky."""
+    from scipy import ndimage
+
+    lane, wavers = Palms(foot, lean), cycle(seems)
+    given = filmed(lane, Frames(lane), lambda away, what: np.where(what == PALM, away * next(wavers), away))
+    steady, looks = lift.steadied(given)
+    one = lift.above(lift.Memory(given, looks), lift.look(given, 9, steady), 9)
+    done, (seen, what) = lift.finished(one).picture, truth(lane, one)
+    trunk = one.own & (one.kind == lift.TREE)
+    assert trunk.sum() > 800 and (done[trunk].max(-1) < 60).mean() > 0.99
+    beside = (what == WALL) & ~trunk & (ndimage.distance_transform_edt(~trunk) < 9)
+    assert alike(done, seen, beside & ~ndimage.binary_dilation(what == PALM)) > 26.5
+    # In the gap, and in every cell that has a part of it or lies next to such a one, it is the wall.
+    way = one.stand.face + lift.SIDE - (np.arange(lift.WIDE) + 0.5) / lift.FOCAL
+    wall = np.log((45 - one.stand.eye[0]) / np.cos(way))
+    gap, shape = beside & ~one.own, (lift.HIGH // lift.COARSE, lift.COARSE, -1, lift.COARSE)
+    assert gap.sum() > 100 and np.abs(one.far - wall)[gap].max() < 0.2
+    cells = ndimage.binary_dilation(gap.reshape(shape).sum((1, 3)) > 3, np.ones((3, 3)))
+    cells &= (what == WALL).reshape(shape).any((1, 3))
+    assert np.abs(one.behind - wall[2 :: lift.COARSE])[cells].max() < 0.2
+
+
+def test_behind_somebody_under_a_tree_is_what_is_seen_beside_them(small):
+    """The sky goes along with the crown, but above and beside their head it is the wall that comes to light."""
+    lane = Shade()
+    given = filmed(lane, Frames(lane))
+    steady, looks = lift.steadied(given)
+    one = lift.above(lift.Memory(given, looks), lift.look(given, 9, steady), 9)
+    y, x = np.nonzero(one.front)
+    around = np.s_[y.min() - 10 : y.min() - 1, x.min() - 5 : x.max() + 6]
+    assert (truth(lane, one)[1][around] == WALL).all()
+    assert not (one.own & (one.kind == lift.SKY))[around].any()
+    assert np.exp(one.far[around]).min() > 35
+
+
+def test_the_wall_beside_somebody_does_not_bend_towards_them(small):
+    """The network lets its distance run into theirs, but other frames see that place when nobody is near it."""
+    from scipy import ndimage
+
+    def runs(away, what):
+        share = np.where(what == WALL, 1 - ndimage.distance_transform_edt(what != WALKER) / 12, 0).clip(0, 1)
+        return away ** (1 - share) * away[what == WALKER].mean() ** share
+
+    lane = Lane()
+    given = filmed(lane, Frames(lane), runs)
+    steady, looks = lift.steadied(given)
+    view = lift.look(given, 10, steady)
+    away, _, what = lane.cast(lane.camera_pose(10)[:3, 3], view.ring.rays.reshape(-1, 3), 10)
+    away, what = away.reshape(view.far.shape), what.reshape(view.far.shape)
+
+    def beside(what, px):  # where they were not yet
+        right = np.arange(lift.WIDE) > np.nonzero(what == WALKER)[1].max()
+        return (what == WALL) & right & (ndimage.distance_transform_edt(what != WALKER) < px)
+
+    place = beside(what, 10) & view.known & (view.what == lift.BUILT)
+    assert place.sum() > 150 and np.quantile(np.abs(view.far - np.log(away))[place], 0.95) < 0.1
+    one = lift.above(lift.Memory(given, looks), view, 10)
+    seen, what = truth(lane, one)
+    assert alike(lift.finished(one).picture, seen, inner(what) & beside(what, 12)) > 35
+
+
+def test_a_gap_is_as_deep_as_what_lies_behind_it():
+    """On its left stands something close, on its right there is a wall."""
+    far, lies = np.tile(np.float32([1, 1, 3, 3.05]), (3, 1)), np.tile([True, True, False, False], (3, 1))
+    gap = np.zeros((12, 16), bool)
+    gap[:, 6:12] = True
+    deep, ground = lift._deepest(far, lies, gap, np.ones(gap.shape), np.ones(gap.shape, bool))
+    assert (deep[~gap] == 1).all() and ground[~gap].all()
+    assert deep[gap].min() > 2.99 and deep[gap].max() < 3.06 and not ground[gap].any()
 
 
 def test_the_road_that_the_car_drives_over_does_not_stand(small):
@@ -464,7 +574,9 @@ def test_nothing_gets_lighter_or_more_coloured_than_it_is_seen_anywhere():
     bounds = lift._around(here, sure, cells, shape)
     seen = lift._parted(here)[known]
     assert (bounds[0][known] <= seen + 1e-5).all() and (bounds[1][known] >= seen - 1e-5).all()
-    assert max(np.abs(np.diff(bounds.reshape(2, *shape, 4), axis=axis)).max() for axis in (1, 2)) < 0.15
+    for axis in (1, 2):  # no edge anywhere
+        steps = np.abs(np.diff(bounds.reshape(2, *shape, 4), axis=axis))
+        assert (steps < np.array(lift.SLOPES) + 1e-4).all()
     kept = lift._within(theirs, more, bounds)
     np.testing.assert_allclose((theirs + kept)[known], (theirs + more)[known], atol=0.02)
     filled = (theirs + kept)[~known]
