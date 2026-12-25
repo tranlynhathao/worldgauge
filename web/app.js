@@ -97,14 +97,14 @@ async function start() {
   // ------------------------------------------------------------ the video
 
   // The browser plays it by itself, so that it runs evenly even when this page is busy, and only the outlines are drawn here.
-  const paper = $('marks').getContext('2d'), videos = {};
+  const paper = $('marks').getContext('2d'), videos = {}, there = new Set(), note = $('video').firstElementChild;   // the note stands where a video is still to come
   let screen = null, leads = null;   // the video to show, and the same while it keeps the time: it cannot be moved without a jerk
   let held = false; const runs = () => state.playing && !held;   // `held` while a film has not come far enough yet to run on
   const video = weather => videos[weather] ??= (async () => {
     const element = document.createElement('video');
     Object.assign(element, { muted: true, playsInline: true, loop: true, preload: 'auto', src: URL.createObjectURL(await get(folder + weather + '.mp4', 'blob')) }); element.setAttribute('aria-label', 'The generated video, with a green box around each road user who was found and a red one where somebody is missing');
     await new Promise((done, fail) => { element.onloadeddata = done; element.onerror = () => fail(new Error(`The ${weather} video cannot be played`)); });
-    return element;
+    there.add(weather); return element;
   })();
   /** The look taken closest to this frame, if it is close enough to say anything about it. */
   const nearest = (looks, frame) => { const far = looks.map(([at]) => Math.abs(at - frame)), least = Math.min(...far); return least <= 2 ? far.indexOf(least) : -1; };
@@ -118,6 +118,7 @@ async function start() {
     const goes = () => Math.abs(next.currentTime - moment()) > .02 && new Promise(done => { next.onseeked = done; next.currentTime = moment(); });
     await goes(); screen?.pause(); $('video').replaceChildren(next); screen = next; dirty = true;
   }
+  function waits(text) { screen?.pause(); screen = null; note.textContent = text; $('video').replaceChildren(note); paper.clearRect(0, 0, 1280, 704); }
   function film() {
     if (!screen) return; const off = Math.abs(screen.currentTime - moment());
     if (!runs() || leads !== screen) { if (off > (runs() ? .3 : .02) && !screen.seeking) screen.currentTime = moment(); leads = runs() && off <= .3 ? screen : null; }
@@ -501,7 +502,7 @@ async function start() {
   function enter(weather) {
     const from = state.weather; Object.assign(state, { weather }); next = null; wave = from && !calm ? { from, began: null, radius: 0, done: 0, middle: car().at } : null; recent = [weather, ...recent.filter(w => w !== weather)];
     for (const old of recent.splice(small ? 2 : 4)) { scene.remove(old); shots.drop(old); paved.delete(old); for (const key of [...jobs.keys()]) if (key.startsWith(old + ' ')) jobs.delete(key); }
-    refresh(); (filmed && !alone && view.mode !== 'above' ? reel(weather, PLACES[view.mode]) : Promise.resolve()).then(() => video(weather)).then(element => weather === state.weather && show(element)).catch(error => console.warn(error));
+    refresh(); if (!there.has(weather)) waits('Loading the video'); (filmed && !alone && view.mode !== 'above' ? reel(weather, PLACES[view.mode]) : Promise.resolve()).then(() => video(weather)).then(element => weather === state.weather && show(element)).catch(error => { console.warn(error); delete videos[weather]; if (weather === state.weather) waits('This video could not be loaded'); });
   }
   /** What is being waited for, in words. */
   function awaited() {
