@@ -3,9 +3,8 @@
 A street in 3D can be looked at from anywhere, but it is never as sharp as the video it was made from. So the
 camera that follows the car stands `LIFT` metres above the one that filmed, at the same moment, and every pixel of
 the frame is moved to where it is seen from up there. For that one has to know how far away everything is.
-`rebuild/away.py` says so for every frame, up to a factor that the road tells, because the LiDAR of the real drive
-measured where that lies. `rebuild/names.py` says what is one thing, as a car, a person or a post has to move as a
-whole.
+`deep.py` says so for every frame, up to a factor that the road tells, because the LiDAR of the real drive measured
+where that lies. It also says what is one thing, as a car, a person or a post has to move as a whole.
 
 The pictures are upright cylinders around the camera: every column is a way to look, every row a slope. Going up
 then moves everything along its column, by `LIFT` over its distance, and nothing is bent sideways. What the frame
@@ -222,6 +221,41 @@ class Given:
         return cls(
             scene, earth, pictures, *joined("names", "names", "owners"), *joined("away", "away"), bonnet(lower)
         )
+
+    def __post_init__(self) -> None:
+        roads = {frame: road for frame in range(len(self.names)) if (road := self._driven(frame)).any()}
+        self.names = self.names.copy() if roads else self.names
+        for frame, road in roads.items():
+            self.names[frame][road] = 0
+
+    def _driven(self, frame: int) -> np.ndarray:
+        """The road where it was taken for something that stands, like a bridge: the car drives over it. Whatever
+        hangs together with what is on its way, and is no closer than the ground, belongs to it."""
+        from scipy import ndimage
+
+        pose, names = self.scene.camera_pose(frame), self.names[frame]
+        place, ahead, long = self._way
+        on = long - long[np.linalg.norm(place - pose[:2, 3], axis=1).argmin()]
+        some = (on > 4) & (on < 15)
+        spot = np.concatenate([place[some] + k * np.c_[-ahead[some, 1], ahead[some, 0]] for k in (-0.7, 0, 0.7)])
+        spot = (np.c_[spot, self.earth.level(spot)] - pose[:3, 3]) @ pose[:3, :3]
+        x, y = (self.scene.camera.project(spot[spot[:, 2] > 1]) // 2).astype(int).T
+        inside = (x >= 0) & (x < names.shape[1]) & (y >= 0) & (y < names.shape[0])
+        stands = np.isin(GROUPS[names], (SKY, TREE, BUILT))
+        x, y = x[inside], y[inside]
+        wrong = stands[y, x] & ~self.bonnet[1::2, ::2][y, x]
+        x, y = x[wrong], y[wrong]
+        out = np.zeros(names.shape, bool)
+        if len(x) < 5:
+            return out
+        parts, _ = ndimage.label(stands)
+        out = np.isin(parts, parts[y, x])
+        rows, columns = np.nonzero(out)
+        rays = self.scene.camera.rays(np.c_[columns, rows] * 2 + 1.0) @ pose[:3, :3].T
+        off, size = np.full(names.shape, -np.inf, np.float32), self.away.shape[1] / HEIGHT
+        off[out] = _sample(self.far(frame), (columns * 2 + 1) * size, (rows * 2 + 1) * size)
+        off[out] -= np.log(self.earth.meets(pose[:3, 3], rays))
+        return out & (off > np.median(off[y, x]) - 0.45)
 
     def own(self, frame: int) -> np.ndarray:
         """The pixels that show the car that films. A car or a person that is seen right above its bonnet reaches
@@ -797,6 +831,7 @@ def raised(view: Look, up: float = LIFT, top: float = ABOVE) -> tuple[np.ndarray
     step = np.diff(far, axis=0)
     same = thing[1:] == thing[:-1]
     joined = (same & (thing[1:] > 0)) | (same & (np.abs(step) < 0.25)) | (np.abs(step) < 0.02)
+    joined &= (thing[1:] > 0) | (row[1:] - row[:-1] < 4 * ring.part)  # else something is hidden between them
     joined |= (thing[:-1] > 0) & (thing[1:] == 0) & (view.what[1:] == GROUND) & (np.abs(step) < 0.35)
     joined &= known[1:] & known[:-1] & (row[1:] > row[:-1])
     for i in range(len(far) - 1):
@@ -1252,22 +1287,45 @@ class Painter:
         return np.asarray(new.resize((side, side), Image.BICUBIC), np.float32)
 
 
-def _from_plates(plates: Sequence[Raised], frame: int, spots: _Spots) -> tuple[np.ndarray, np.ndarray]:
-    """What the pictures from above that were made before show at some places, behind everything that moves. The
-    closer in time the more it counts."""
-    total, much, best = np.zeros((len(spots.y), 3), np.float32), *np.zeros((2, len(spots.y)), np.float32)
-    far = max((abs(p.frame - frame) for p in plates), default=0) + 1
-    for plate in plates:
+def _from_plates(plates: Sequence[Raised], raised: Raised, some: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """What the pictures from above that were made before show at `some` places of this one, behind everything that
+    moves, and in the light that is around these places now. The closer in time the more it counts."""
+    from scipy import ndimage
+
+    where, shape = (raised.behind, raised.lies, raised.up, raised.top), raised.behind.shape
+    blocks = shape[0], COARSE, shape[1], COARSE
+    near = ndimage.binary_dilation(some.reshape(blocks).any((1, 3)), iterations=10)
+    cells, spots = _spots(raised.stand, near, *where, COARSE), _spots(raised.stand, some, *where)
+    clear = (raised.sure >= 0.98) & ~raised.front & ~ndimage.binary_dilation(some, iterations=2)
+    sums, count = (
+        v.reshape(*blocks, -1).sum((1, 3), dtype=np.float32)[cells.y, cells.x]
+        for v in (raised.picture * clear[..., None], clear)
+    )
+    here, known = _log(sums / np.maximum(count, 1)), count[:, 0] / COARSE**2
+
+    def seen_by(plate: Raised, spots: _Spots) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Where in the plate these places are, and how surely it shows them."""
         x, y, along = seen(plate.stand, spots.place, plate.up, plate.top)
         inside = (x > 0.5) & (y > 0.5) & (x < WIDE - 0.5) & (y < HIGH - 0.5) & (along > 1)
-        some = np.flatnonzero(inside)
-        x, y = x[some], y[some]
-        off = np.abs(_sample(plate.behind, x / COARSE, y / COARSE) - np.log(along[some]))
-        match = ((0.3 - off) / 0.1).clip(0, 1).astype(np.float32)
-        weight = match * (1 - abs(plate.frame - frame) / far)
-        total[some] += weight[:, None] * _sample(plate.plate, x, y).astype(np.float32)
-        much[some] += weight
-        best[some] = np.maximum(best[some], match)
+        off = np.abs(_sample(plate.behind, x / COARSE, y / COARSE) - np.log(np.maximum(along, 1)))
+        return x, y, ((0.3 - off) / 0.1).clip(0, 1).astype(np.float32) * inside
+
+    total, much, best = np.zeros((len(spots.y), 3), np.float32), *np.zeros((2, len(spots.y)), np.float32)
+    far = max(abs(p.frame - raised.frame) for p in plates) + 1
+    small = np.zeros((*shape, 4), np.float32)
+    for plate in plates:
+        x, y, match = seen_by(plate, cells)
+        theirs = _sample(plate.plate.reshape(*blocks, 3).mean((1, 3), dtype=np.float32), x / COARSE, y / COARSE)
+        small[cells.y, cells.x] = np.c_[_light(here - _log(theirs), known * match, cells, shape), np.ones(len(x))]
+        x, y, match = seen_by(plate, spots)
+        fine = np.flatnonzero(match)
+        few = spots.of(fine)
+        more = _finer(small[..., :3], few) / np.maximum(_finer(small[..., 3], few), 1e-3)[:, None]
+        colour = np.exp(_log(_sample(plate.plate, x[fine], y[fine])) + more) - 8
+        weight = match[fine] * (1 - abs(plate.frame - raised.frame) / far)
+        total[fine] += weight[:, None] * colour
+        much[fine] += weight
+        best[fine] = np.maximum(best[fine], match[fine])
     return total / np.maximum(much, 1e-6)[:, None], best
 
 
@@ -1350,9 +1408,7 @@ def finished(raised: Raised, plates: Sequence[Raised] = (), painter: Painter | N
 
     out, sure = raised.picture.astype(np.float32), raised.sure.copy()
     if plates and (some := (sure < 0.98) & (painter is not None or ~raised.front)).any():
-        spots = _spots(raised.stand, some, raised.behind, raised.lies, raised.up, raised.top)
-        colour, much = _from_plates(plates, raised.frame, spots)
-        colour, much = _over(out[some], sure[some], colour, much)
+        colour, much = _over(out[some], sure[some], *_from_plates(plates, raised, some))
         out[some], sure[some] = colour, much
     left, fill, share = sure < 0.98, out, np.where(sure < 0.98, sure, 1)
     if painter:

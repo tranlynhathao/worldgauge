@@ -174,6 +174,39 @@ def test_a_frame_from_above_shows_what_is_there(drive):
     assert hidden.sum() > 200 and alike(plate.picture, behind, hidden) > 22
 
 
+def test_what_was_painted_goes_on_in_the_light_of_each_frame(small):
+    lane = Lane()
+    given = filmed(lane, Frames(lane, light=lambda frame: 0.55 if frame > 5 else 1))
+    steady, looks = lift.steadied(given)
+    memory = lift.Memory(given, looks)
+    plate, one = (lift.above(memory, lift.look(given, f, steady), f) for f in (4, 8))
+    plate = lift.finished(plate, painter=Flat())
+    seen, what = truth(lane, one, light=0.55)
+    fine = inner(what) & ~one.front
+    for kind in (ROAD, WALL):  # a part of each is taken away, as if only the frame before showed it
+        y, x = np.argwhere(fine & (what == kind)).mean(0).astype(int)
+        hole = np.zeros(what.shape, bool)
+        hole[y - 14 : y + 14, x - 40 : x + 40] = True
+        less = lift.replace(
+            one, picture=np.where(hole[..., None], 0, one.picture), sure=np.where(hole, 0, one.sure)
+        )
+        done = lift.finished(less, [plate]).picture
+        assert alike(done, seen, hole & fine) > 27, kind
+
+
+def test_the_road_that_the_car_drives_over_does_not_stand(small):
+    lane = Lane()
+    given = filmed(lane, Frames(lane), lambda away, what: 1.3 * away)
+    right = given.names
+    wrong = right.copy()
+    wrong[8][right[8] == ROAD] = WALL  # like a bridge
+    names = lift.replace(given, names=wrong).names
+    assert (names[8] == right[8]).mean() > 0.99
+    assert (names[8][right[8] == ROAD] == ROAD).mean() > 0.99
+    assert (names[8][right[8] == WALL] == WALL).mean() > 0.9  # but for its foot
+    np.testing.assert_array_equal(np.delete(names, 8, 0), np.delete(right, 8, 0))
+
+
 def in_fog(away: np.ndarray) -> np.ndarray:
     """On the right everything further than 9 m fades, and the network takes it for near."""
     return np.where(np.arange(away.shape[1]) > 320, np.minimum(away, 9), away)
@@ -244,8 +277,8 @@ def test_a_car_right_ahead_reaches_a_little_below_the_edge_of_the_bonnet():
     names, owners = np.zeros((2, 1, HEIGHT // 2, WIDTH // 2), np.uint8)
     names[0, 250:], names[0, 200:320, 100:140] = CAR, CAR  # the car that films, and another
     owners[0, 250:], owners[0, 200:320, 100:140] = 1, 2
-    given = lift.Given(None, None, [], names, owners, None, np.arange(HEIGHT)[:, None].repeat(WIDTH, 1) >= 580)
-    own = given.own(0)
+    hood = np.arange(HEIGHT)[:, None].repeat(WIDTH, 1) >= 580
+    own = lift.Given.own(SimpleNamespace(names=names, owners=owners, bonnet=hood), 0)
     assert own[580:, :200].all() and own[580:, 280:].all() and not own[:580].any()
     assert not own[580:638, 201:279].any() and own[642:, 201:279].all()
 
