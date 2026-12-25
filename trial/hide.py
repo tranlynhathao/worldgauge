@@ -20,37 +20,16 @@ name, folder, out, wanted, parts = sys.argv[1:]
 folder, out, wanted, parts = Path(folder), Path(out), [int(f) for f in wanted.split(",")], int(parts)
 out.mkdir(parents=True, exist_ok=True)
 HIDES, SOURCE = (0.10, 0.20), Path(lift.__file__).read_text()
-END, NEAR = "    return out.clip(-1.8, 1.2)\n", "        out[mine] = near\n"
-START = "        at, theirs = y // 2 * wide + x // 2, off[mine]\n"
-KEEP = (START, START.replace("off[mine]", "off[mine]\n        whole = near"))
-AWAY = "        alone = np.exp(-_sample(ndimage.distance_transform_edt(~known).astype(np.float32), (x + 0.5) / 2, (y + 0.5) / 2) / {})[:, None]\n"
 
 
-def hue(most):
-    """The colours may differ from each other by so much at most."""
-    return [(END, f"    mean = out.mean(-1, keepdims=True)\n    return mean.clip(-1.8, 1.2) + (out - mean).clip(-{most}, {most})\n")]
-
-
-def far(cells):
-    """Away from where both show the same it goes back to the difference between the whole pictures."""
-    return [KEEP, (NEAR, AWAY.format(cells) + "        out[mine] = whole + (near - whole) * alone\n")]
-
-
-def fade(cells, most=9):
-    """Only the hue goes back to that of the difference between the whole pictures."""
-    text = f"        rest = near - whole\n        mean = rest.mean(-1, keepdims=True)\n        out[mine] = whole + mean + ((rest - mean) * alone).clip(-{most}, {most})\n"
-    return [KEEP, (NEAR, AWAY.format(cells) + text)]
-
-
-def little(much):
-    """Frames whose light must be changed a lot count for less."""
-    old = "        take = left[some] * shows * np.where("
-    return [(old, f"        shows = shows / (1 + (np.abs(more).max(-1) / {much}) ** 2)\n{old}")]
+def nearby(cells):
+    """What is seen around a place reaches so many cells."""
+    return [("NEARBY = 9 ", f"NEARBY = {cells} ")]
 
 
 CHANGES = {
-    "now": [], "hue0.05": hue(0.05), "hue0.1": hue(0.1), "fade3": fade(3), "fade6": fade(6), "fade12": fade(12),
-    "fade6-0.1": fade(6, 0.1), "far6": far(6), "far12": far(12), "little0.6": little(0.6),
+    "bounds": [], "bounds5": nearby(5), "bounds15": nearby(15),
+    "free": [("    return now[:, :1] + now[:, 1:] - theirs\n", "    return more\n")],
 }
 MODULES = {}
 for which, changes in CHANGES.items():
