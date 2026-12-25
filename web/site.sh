@@ -16,8 +16,11 @@ jq -r --arg one "${ONE:-}" '.[] | select($one == "" or .name == $one) | [.name, 
   mkdir -p "$site/stages/$name" && cp "$stages/$name"/* "$site/stages/$name/"
   for file in "${STREETS:-streets}/$name"-*; do cp "$file" "$site/stages/$name/${file##*/"$name"-}"; done
 done
-# Not every weather has all its films, so the page is told which ones there are.
-find "$site/stages" -name '*.film' -o -name '*.road' | jq -nR --slurpfile streets web/streets.json '
+# Not every weather has all its films, so the page is told which ones there are. And it is told whether the missing
+# people were found once they were put back into the videos.
+find "$site/stages" -name '*.film' -o -name '*.road' | jq -nR --slurpfile streets web/streets.json \
+  --slurpfile completed measurements/streets/completed.json '
   [inputs | split("/")[-2:]] as $files | [$streets[0][] | .name as $name
-  | {name, title, first, has: ([$files[] | select(.[0] == $name)[1]] | sort)}]' > "$site/stages/list.json"
+  | {name, title, first, completed: ($completed[0][$name] // {}),
+     has: ([$files[] | select(.[0] == $name)[1]] | sort)}]' > "$site/stages/list.json"
 du -sh "$site"

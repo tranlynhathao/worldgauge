@@ -291,7 +291,7 @@ async function start() {
         if (scene.people) scene.people.put({ ...g, who: folk.indexOf(o), at: [m[3], m[7], m[11] - o.size[2]/2], high: Math.min(2, o.size[2]), rides: o.kind === 'Rider', time: state.at/stage.rate, missing: state.red, slack: chosen ? 4 : .35, own: o.row, before: others.filter(n => n[1]).map(n => n[0]), behind: others.filter(n => !n[1]).map(n => n[0]) });
         else if (plain) for (const [a, b, r, s] of o.kind === 'Rider' ? rider(o.size, g.far) : walker(o.size, g.step, g.stride, g.speed)) limbs.push(...put(stand, a), r, ...put(stand, b), s);
       } else if (shaped) { const n = Math.hypot(m[0], m[4]); cars.push({ at: [m[3], m[7], m[11] - o.size[2]/2], heading: [m[0]/n, m[4]/n], grow: [o.size[0]/4.36, o.size[1]/2.05, o.size[2]/1.15] }); }
-      if (scene.people && alive(o) && !chosen) continue;   // what the LiDAR measured of them, where that does not cover them
+      if (scene.people && alive(o) && (!chosen || state.back)) continue;   // what the LiDAR measured of them, where that does not cover them
       for (const { from, count } of measured(o)) for (let i = from; i < from + count; i += Math.ceil(count/800)) ghosts.push(...put(m, spots.subarray(3*i, 3*i + 3)));
     }
     const k = scene.canvas.width/scene.canvas.clientWidth; for (const line of list) line[3] *= k;
@@ -370,6 +370,8 @@ async function start() {
     const right = a.shift?.[0] ?? 0;
     return Math.abs(right) < .3 ? '' : `, about ${Math.abs(right).toFixed(1)} m to the ${right > 0 ? 'right' : 'left'} of where ${alive(o) ? 'they' : 'it'} should be`;
   }
+  /** Whether both models find who was put back: the state, in how many frames of the video, and of how many. */
+  const again = o => state.back && ['gone', 'either'].includes(level(o.asked[state.weather])) ? street.completed?.[state.weather]?.[o.id] : null;
   function say() {
     const o = state.chosen; $('more').hidden = !!o; compare(o ?? telling());
     if (o) {
@@ -379,7 +381,7 @@ async function start() {
       $('said').textContent = { gone: `${kind} should be here, but this video does not show ${them}: there is ${alive(o) ? 'nobody' : 'nothing'} in ${none} ${of}.`, found: `${kind}, found in ${seen} ${of}${a ? beside(o, a) : ''}.`, partly: `${kind} ${alive(o) ? 'who' : 'that'} comes and goes: found in ${seen} ${of}, missing in ${none}.`,
         either: `Two ${alive(o) ? 'people' : 'vehicles'} should be here, this one and one right beside ${them}, but the video shows only one. One of the two is missing, and it cannot be told which.`,
         unclear: blind ? `${kind} who may be missing: ${of.replace('of', 'in')} nobody is found here, but others who were pasted into this place were overlooked as well in ${tries - hit} of ${tries} frames.`
-          : `${kind}, and it cannot be told whether this video shows ${them}: what stands here may be a neighbour, or is too unclear.` }[a ? level(a) : 'unclear'];
+          : `${kind}, and it cannot be told whether this video shows ${them}: what stands here may be a neighbour, or is too unclear.` }[a ? level(a) : 'unclear'] + (again(o) ? ` Drawn back into the video, they are found in ${again(o)[1] || 'none'} of ${again(o)[2]} frames.` : '');
     } else {
       proof('');
       const out = lost(state.weather), people = out.filter(alive), many = asked.length, are = n => n === 1 ? 'is' : 'are', [there, unsure] = [['found', 'partly'], ['unclear']].map(some => asked.filter(o => some.includes(level(o.asked[state.weather]))).length);
@@ -393,6 +395,8 @@ async function start() {
       }
       if (state.back && people.length) {
         $('said').textContent = `${people.length === 1 ? 'The person who is' : `The ${people.length} people who are`} missing in this video ${people.length === 1 ? 'is' : 'are'} back where the real car saw them.`;
+        const checked = people.map(again).filter(Boolean), found = checked.filter(([how]) => how === 'drawn').length;
+        if (checked.length === people.length) $('said').textContent += ` When they are drawn into the video like this, both AI models find ${found < people.length ? `${found} of the ${people.length}` : found === 1 ? 'them' : `all ${found} of them`}.`;
         $('more').textContent = 'The real drive tells where everybody was, how tall they are, which way they went and how fast. It does not tell what they looked like: these are ready-made 3D people in the light of this street.'; return;
       }
       $('more').textContent = [high > low && `The seven videos differ only in the weather, but ${low || 'nobody'} ${are(low || 1)} missing ${those(low)}, and ${high} ${those(high)}.`, unsure && `For ${unsure} more it cannot be told.`, `In all ${tally.videos} videos that were checked, rain, snow and night leave out ${percent(tally.all.hard)} of the people, the morning and the sun ${percent(tally.all.easy)}.`].filter(Boolean).join(' ');
