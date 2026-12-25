@@ -19,7 +19,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
-MORE = np.arange(-4, 19) * 0.1  # what is tried to be added to the logarithm of a distance: much in fog
+MORE = np.arange(-4, 31) * 0.1  # what is tried to be added to the logarithm of a distance: all in thick fog,
+CLEAR = 23  # and so many of them elsewhere
 DRIVEN = (1.2, 2.5, 4.0)  # metres along the road between two frames that are compared
 TABLE = (30, 10, 17)  # into how many parts the distances, the rows and the columns of a picture are divided
 FIRST, STEP = np.log(2), 0.15  # the logarithm of the first distance, and from one to the next
@@ -114,7 +115,7 @@ def votes(far: np.ndarray, fits: np.ndarray, stands: np.ndarray, off: np.ndarray
     def summed(tells: np.ndarray, lying: np.ndarray) -> np.ndarray:
         return sum(np.bincount(part[v], w, size) for v, w in ((stands, tells), (lies, lying))).reshape(TABLE)
 
-    lying = (ground * np.exp(-(((off - more) / 0.1) ** 2)) for more in MORE)
+    lying = (ground * np.exp(-(((off - more) / 0.1) ** 2)) for more in MORE[: len(fits) - 1])
     good = [summed(sure * fit[stands], tells) for fit, tells in zip(fits[:-1], lying, strict=True)]
     return np.stack(good).astype(np.float32), summed(sure, ground).astype(np.float32)
 
@@ -166,7 +167,7 @@ def feet(far: np.ndarray, stands: np.ndarray, off: np.ndarray, slope: np.ndarray
     ground = far[y + 3, x] + off[y + 3, x] + np.log(down[y + 3] / (down + row / 2)[y])
     out = np.full((2, *far.shape), np.nan, np.float32)
     told = np.stack([ground - far[y - 2, x], np.hypot(0.1, row[y] / down[y])])  # right at it nothing is sure
-    out[:, y - 2, x] = np.where(ground < np.log(60), told, np.nan)
+    out[:, y - 2, x] = np.where(ground < np.log(80), told, np.nan)
     return out
 
 
@@ -174,8 +175,8 @@ def standing(far: np.ndarray, kind: np.ndarray, own: np.ndarray, foot: np.ndarra
     """The votes of each piece (`own`) and of the ground where its feet are, for every pixel of a small picture."""
     pieces, stands = Pieces(far, kind), kind > 0
     many, (told, loose) = np.maximum(pieces.sums(np.ones(stands.sum())), 1e-6), foot[:, stands]
-    out = np.zeros((len(MORE), *far.shape), np.float32)
-    for more, votes_, all_ in zip(MORE, own, out, strict=True):
+    out = np.zeros((len(own), *far.shape), np.float32)
+    for more, votes_, all_ in zip(MORE, own, out, strict=False):
         ground = np.nan_to_num(np.exp(-(((told - more) / loose) ** 2)))
         all_[stands] = pieces.back((votes_ + FEET * pieces.sums(ground)) / many)
     return out
@@ -186,7 +187,7 @@ def placed(far: np.ndarray, kind: np.ndarray, votes_: np.ndarray, usual: np.ndar
     its pixels, and a little by what is `usual` there."""
     pieces, stands, good = Pieces(far, kind), kind > 0, []
     many = np.maximum(pieces.sums(np.ones(len(usual))), 30)  # for a few pixels it counts less
-    for more, all_ in zip(MORE, votes_, strict=True):
+    for more, all_ in zip(MORE, votes_, strict=False):
         as_usual = np.exp(-(((usual - more) / 0.2) ** 2))
         good.append(pieces.sums(all_[stands]) + USUAL * pieces.sums(as_usual) / many)
     out = np.zeros(far.shape, np.float32)

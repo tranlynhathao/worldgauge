@@ -639,13 +639,13 @@ def _missed(off: np.ndarray, measured: np.ndarray) -> np.ndarray:
     return spread(np.where(foot, off, 0)[..., None], foot[..., None].astype(np.float32))[..., 0]
 
 
-def _as_far_as(far, said, off, rest, stands, measured, slope: np.ndarray, px: float) -> np.ndarray:
+def _as_far_as(far, said, off, rest, stands, true, slope: np.ndarray, px: float) -> np.ndarray:
     """How far the network is off for the ground that was not measured (`rest`). What stands on it, like a boat on
-    the water, was placed by itself (`far`): from where the ground was measured to there it goes over evenly from
-    the one (`off`) to the other, or a gap would open below the boat."""
+    the water, was placed by itself (`far`): from where the ground was measured (`true`, or not a number) to there
+    it goes over evenly from the one (`off`) to the other, or a gap would open below the boat."""
     from scipy import ndimage
 
-    y, x = np.nonzero(rest[1:] & stands[:-1])
+    (y, x), measured = np.nonzero(rest[1:] & stands[:-1]), np.isfinite(true)
     reach, down = max(1, round(8 * px)), np.maximum(-slope, 0.004)
     above, below = np.maximum(y - reach, 0), np.minimum(y + 1 + reach, len(far) - 1)
     # Where the network sees a step the one hides the foot of the other, or hangs in front of it.
@@ -654,8 +654,10 @@ def _as_far_as(far, said, off, rest, stands, measured, slope: np.ndarray, px: fl
     if not foot.any():
         return off
     y, x = y[foot], x[foot]
-    more, known = np.zeros_like(far), np.zeros(far.shape, bool)
-    more[y + 1, x], known[y + 1, x] = far[y, x] - said[y + 1, x], True
+    # But no ground is closer than what is seen of it below: that is fog, which the network takes for near.
+    far = np.fmax(far[y, x], np.fmax.accumulate(true[::-1], 0)[::-1][y + 1, x] - STEP)
+    more, known = np.zeros_like(said), np.zeros(said.shape, bool)
+    more[y + 1, x], known[y + 1, x] = far - said[y + 1, x], True
     more = spread(more[..., None], known[..., None].astype(np.float32))[..., 0]
     if not measured.any():
         return more
@@ -720,7 +722,8 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     else:
         off = np.zeros_like(far)
     if (rest := ground & ~measured).any():
-        far[rest] = (said + _as_far_as(far, said, off, rest, stands, measured, ring.slope, px))[rest]
+        lies = np.where(measured, true, np.nan)
+        far[rest] = (said + _as_far_as(far, said, off, rest, stands, lies, ring.slope, px))[rest]
     far[measured] = true[measured]
     pairs = given.owners[frame].astype(int) * 8 + GROUPS[given.names[frame]]
     group = np.bincount(pairs.ravel(), minlength=2048).reshape(256, 8).argmax(1)
@@ -882,15 +885,17 @@ def _glance(given: Given, frame: int, steady: Steady) -> Glance:
     return Glance(far, off, kind, np.where(ring.shown & ((kind > 0) | (what == GROUND)), light, np.nan))
 
 
-def _passed(given: Given, small: Sequence[Glance], long: np.ndarray, frame: int) -> tuple[np.ndarray, ...]:
-    """The votes of one frame on how far away trees and buildings are, by what the frames before and after show: on
-    what is usual, and on each of them."""
+def _passed(
+    given: Given, small: Sequence[Glance], long: np.ndarray, more: np.ndarray, frame: int
+) -> tuple[np.ndarray, ...]:
+    """The votes of one frame on how far away trees and buildings are (`more` than the network says), by what the
+    frames before and after show: on what is usual, and on each of them."""
     here, ring, others = small[frame], Ring(given.scene, frame, COARSE), parallax.driven(long, frame)
-    fits = np.zeros((len(parallax.MORE) + 1, *here.far.shape), np.float32)
+    fits = np.zeros((len(more) + 1, *here.far.shape), np.float32)
     for other in others:
         there, light = Ring(given.scene, other, COARSE), small[other].light
-        for fit, more in zip(fits, (*parallax.MORE, 9), strict=True):  # at last as good as endlessly far away
-            x, y, _ = seen(there, ring.eye + ring.rays * np.exp(here.far + np.float32(more))[..., None])
+        for fit, much in zip(fits, (*more, 9), strict=True):  # at last as good as endlessly far away
+            x, y, _ = seen(there, ring.eye + ring.rays * np.exp(here.far + np.float32(much))[..., None])
             inside = (x > 1) & (x < light.shape[1] - 1) & (y > 1) & (y < len(light) - 1)
             fit += parallax.alike(here.light, np.where(inside, _sample(light, x, y), np.nan)) / len(others)
     usual = parallax.votes(here.far, fits, here.kind > 0, here.off)
@@ -912,7 +917,7 @@ def _together(
         there, other = small[f], Ring(given.scene, f, COARSE)
         votes = parallax.standing(there.far, there.kind, own[f], feet[f])
         much += (weight := 1 - abs(k) / 5)
-        for all_, more in zip(out, parallax.MORE, strict=True):
+        for all_, more in zip(out, parallax.MORE, strict=False):
             x, y, along = seen(other, ring.eye + rays * np.exp(far + np.float32(more))[:, None])
             some = (x > 0) & (y > 0) & (x < there.far.shape[1]) & (y < there.far.shape[0]) & (along > 1)
             i, j = (np.where(some, v, 0).astype(int) for v in (y, x))
@@ -1153,7 +1158,8 @@ def _tables(given: Given, steady: Steady, parts: int) -> tuple[np.ndarray, np.nd
     way = np.stack([given.scene.camera_pose(f)[:2, 3] for f in frames])
     long = np.r_[0, np.cumsum(np.linalg.norm(np.diff(way, axis=0), axis=1))]
     small = list(_each(lambda f: _glance(given, f, steady), frames, parts))
-    *votes, own = zip(*_each(lambda f: _passed(given, small, long, f), frames, parts), strict=True)
+    more = parallax.MORE[: None if steady.thick else parallax.CLEAR]
+    *votes, own = zip(*_each(lambda f: _passed(given, small, long, more, f), frames, parts), strict=True)
     votes, tables = [np.stack(v) for v in votes], []
     for f in frames:
         near = (1 - np.abs(np.arange(FRAMES) - f) / 7).clip(0, 1).astype(np.float32)
@@ -1162,8 +1168,11 @@ def _tables(given: Given, steady: Steady, parts: int) -> tuple[np.ndarray, np.nd
     feet = [parallax.feet(v.far, v.kind > 0, v.off, slope) for v in small]
 
     def placed(f: int) -> np.ndarray:
-        far, _, kind, _ = small[f]
-        usual = parallax.told(tables[f], far, kind > 0)
+        far, off, kind, _ = small[f]
+        if steady.thick:  # what the network takes for near may be anywhere, but is above the road that it is at
+            usual = _missed(np.nan_to_num(off), np.isfinite(off))[kind > 0]
+        else:
+            usual = parallax.told(tables[f], far, kind > 0)
         more = parallax.placed(far, kind, _together(given, small, own, feet, f), usual)
         return np.stack([np.where(kind > 0, far, np.nan), more]).astype(np.float16)
 
