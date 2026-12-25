@@ -1081,7 +1081,10 @@ def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.n
     if (zone := some & (closest < far - 0.25)).any():
         away = ndimage.distance_transform_edt(~np.isfinite(things))
         share = np.where(zone, ((reach - away) / (reach / 4)).clip(0, 1), 0)
-        share *= (ndimage.distance_transform_edt(np.pad(known, 1, mode="edge"))[1:-1, 1:-1] / 4).clip(0, 1)
+        lies = view.what == GROUND
+        for mine in (lies, ~lies & ~np.isfinite(things)):  # less towards where nobody tells, within one of the two
+            if (none := mine & ~known).any():
+                share[mine] *= (ndimage.distance_transform_edt(~none)[mine] / 4).clip(0, 1)
     rest = (view.what == TREE) & ~wood
     share[wood] = (ndimage.distance_transform_edt(~rest)[wood] / reach).clip(0, 1) if rest.any() else 1
     at = _nearest(some)  # up to the outlines of everything else
