@@ -938,6 +938,7 @@ AGO = (*range(1, 11), 12, 14, 16, 18, 21, 24, 28, 32, 37, 43, 50, 58, 67, 77, 88
 FURTHER = (2.5, 5.0, 8.0, 11.0, 15.0)  # metres along the road where it looks the same
 SEAM = 16  # pixels over which what the frame shows goes over into what others show
 OFTEN = 7  # so many frames say what a place usually looks like
+BLOCK = 12  # cells of a small picture on a side, over which the light of the ground is one
 
 
 @dataclass
@@ -1133,10 +1134,26 @@ def _gathered(
     return colour, np.where(much > 0.05, _finer(enough, pixels), much).clip(0, 1), (light, sure)
 
 
+def _goes_on(light: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np.ndarray:
+    """The light that the ground would have if it went on smoothly from where it is known, for every cell. Lines
+    and whatever else is small do not count."""
+    high, wide = (-(-n // BLOCK) for n in shape)
+    at, some = cells.y // BLOCK * wide + cells.x // BLOCK, np.flatnonzero(cells.lies & (sure > 0.5))
+    some = some[np.argsort(at[some], kind="stable")]
+    middle, known = np.zeros((high * wide, 3), np.float32), np.zeros((high * wide, 1), np.float32)
+    for mine in np.split(some, np.flatnonzero(np.diff(at[some])) + 1):
+        if len(mine) > BLOCK**2 / 5:
+            middle[at[mine[0]]], known[at[mine[0]]] = np.median(light[mine], 0), 1
+    whole = spread(middle.reshape(high, wide, 3), known.reshape(high, wide, 1))
+    return _sample(whole, (cells.x + 0.5) / BLOCK, (cells.y + 0.5) / BLOCK).astype(np.float32)
+
+
 def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: tuple, known: tuple):
-    """The road that no frame ever shows, as it is further along the way of the car. What most of several places
-    show counts, so that a line goes on, and a crossing is not seen twice."""
-    all_ = []
+    """The road that no frame ever shows, as it is further along the way of the car, but in the light that is here.
+    What most of several places show counts, so that a line goes on, and a crossing is not seen twice."""
+    light, sure = known
+    light = np.where(sure[:, None] > 0.5, light, _goes_on(light, sure, cells, shape))
+    all_, known = [], (light, np.maximum(sure, 0.3))
     for metres in FURTHER:
         colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, known, metres)
         small = np.full(shape, np.nan)
@@ -1294,9 +1311,13 @@ def above(
     if hidden.sum() > 200:  # the road that no frame ever shows
         first = pixels.y[hidden].min()
         some = np.flatnonzero(pixels.lies & (pixels.y >= first))
-        few = cells.lies & (cells.y * COARSE > first - 12 * COARSE)
+        few = cells.lies & (cells.y * COARSE > first - 2 * BLOCK * COARSE)
         so_far = tuple(v[few] for v in so_far)
-        again, sure = _further(memory, frame, cells.of(few), pixels.of(some), shape, so_far)
+        mine, nobody = cells.of(few), np.zeros(shape, bool)
+        again, sure = _further(memory, frame, mine, pixels.of(some), shape, so_far)
+        nobody[mine.y, mine.x] = so_far[1] < 0.5  # around there the one goes over into the other
+        inside = (ndimage.distance_transform_edt(~nobody) / 8).clip(0, 1).astype(np.float32)
+        much[some] *= 1 - (1 - _finer(inside, pixels.of(some))) * sure
         colour[some], much[some] = _over(colour[some], much[some], again, sure)
 
     # At the seam the one goes over into the other.
