@@ -15,10 +15,11 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(400px, 28vw, 4
 #world:active { cursor: grabbing; }
 #end { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
 #world:focus-visible { outline-offset: -3px; }
-header { position: absolute; inset: 0 0 auto; padding: 24px 28px 70px; pointer-events: none; background: linear-gradient(#000b, #0000); }
+header { position: absolute; inset: 0 0 auto; padding: 24px 28px 44px; pointer-events: none; isolation: isolate; text-shadow: 0 0 2px #000b, 0 1px 9px #000a; }
+header::before { content: ""; position: absolute; inset: 0; z-index: -1; max-width: 900px; background: linear-gradient(90deg, #0009, #0007 55%, #0000); -webkit-mask: linear-gradient(#000 60%, #0000); mask: linear-gradient(#000 60%, #0000); }
 h1 { font: 600 clamp(34px, 4vw, 54px)/1 "Barlow Condensed", Barlow, sans-serif; margin: 0 0 8px; }
 header p { margin: 0; max-width: 54ch; font-size: 17px; line-height: 1.4; font-weight: 500; text-wrap: pretty; }
-#street { appearance: none; -webkit-appearance: none; pointer-events: auto; font: inherit; font-weight: 600; color: #fff; border: 1px solid #fff5; border-radius: 10px; min-height: 44px; padding: 4px 42px 4px 14px; margin-top: 12px; max-width: 100%; text-overflow: ellipsis; cursor: pointer;
+#street { text-shadow: none; appearance: none; -webkit-appearance: none; pointer-events: auto; font: inherit; font-weight: 600; color: #fff; border: 1px solid #fff5; border-radius: 10px; min-height: 44px; padding: 4px 42px 4px 14px; margin-top: 12px; max-width: 100%; text-overflow: ellipsis; cursor: pointer;
   background: #0e1114cc url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 5.8 5 5 5-5'/%3E%3C/svg%3E") right 14px center/16px no-repeat; }
 #street:hover { border-color: #fffa; }
 #street option { color: #15181b; background: #fff; }
@@ -83,18 +84,22 @@ i { display: inline-block; width: 13px; height: 13px; border-radius: 50%; vertic
 .key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 12px 24px; color: var(--soft); font-size: 14px; } .key span { white-space: nowrap; } .key i { margin-right: 4px; }
 footer { margin: 20px 24px 28px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--soft); font-size: 14px; }
 footer p { margin: 0 0 8px; } a { color: inherit; }
-@media (max-width: 1280px) { .bar { flex-wrap: wrap; } #time { flex-basis: calc(100% - 70px); } }
-@media (max-width: 860px) {
+@media (max-width: 1280px) {
+  .bar { flex-wrap: wrap; } #time { flex-basis: calc(100% - 130px); }
+  #weathers button { padding: 4px clamp(5px, .9vw, 11px); line-height: 1.25; } #weathers b { display: block; width: max-content; min-width: 17px; margin: 1px auto 0; font-size: 12px; line-height: 17px; }
+}
+@media (max-width: 1020px) {
   main { display: block; height: auto; }
   #stage { height: 82svh; min-height: 480px; } aside { border: 0; overflow: visible; } #picture { position: relative; }
-  header { padding: 14px 16px 50px; } header p { font-size: 15px; } #street { margin-top: 8px; }
+  header { padding: 14px 16px 32px; } header p { font-size: 15px; } #street { margin-top: 8px; }
   #controls { inset: auto 10px 10px; gap: 6px; } .bar { gap: 6px; } .choice button { padding: 4px 9px; min-height: 42px; font-size: 15px; } .pair { gap: 6px; }
   .top { display: contents; } #steer { grid-area: 1/1; } #weathers { grid-area: 2/1; } .bar { grid-area: 3/1; } #back { grid-area: 3/1; justify-self: end; align-self: start; z-index: 1; }
-  #weathers { width: 100%; } #weathers button { flex: 1 1 0; padding: 4px 0; font-size: clamp(11px, 3.3vw, 15px); line-height: 1.25; } #weathers b { display: block; width: max-content; min-width: 17px; margin: 1px auto 0; font-size: 12px; line-height: 17px; }
+  #weathers { width: 100%; } #weathers button { flex: 1 1 0; padding: 4px 0; font-size: clamp(11px, 3.3vw, 15px); }
+  .pair { flex: 0 0 100%; } #time { flex: 1 1 80px; } #controls:has(#back:not([hidden])) #time { margin-right: 146px; }
   #said { margin-inline: 18px; font-size: 18px; } .key, #more, #proof, #known, #moment figcaption, footer { margin-inline: 18px; } #table { padding: 0 6px; }
 }
 @media (max-width: 620px) {   /* four rows of controls: the weathers, the time, the cameras and what is shown */
-  .pair { display: grid; flex: 0 0 100%; overflow: visible; } .pair .choice button { flex: 1 1 auto; padding: 4px 6px; }
-  #time { flex: 1 1 80px; } #controls:has(#back:not([hidden])) #time { margin-right: 132px; } #back { padding: 0 12px; font-size: 15px; }
+  .pair { display: grid; overflow: visible; } .pair .choice button { flex: 1 1 auto; padding: 4px 6px; }
+  #controls:has(#back:not([hidden])) #time { margin-right: 132px; } #back { padding: 0 12px; font-size: 15px; }
   #known p { flex-basis: 130px; }
 }
