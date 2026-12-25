@@ -81,7 +81,7 @@ def measured(f):
         here = copy.copy(memory)
         here.looks, here.sure = list(memory.looks), list(memory.sure)
         here.looks[f] = less(memory.looks[f], lift.COARSE, hide)
-        here.sure[f] = memory._sure(here.looks[f])
+        here.sure[f] = memory._sure(here.looks[f], np.zeros_like(here.looks[f].known))
         hidden.append((hide, here, less(view, 1, hide)))
     road = (full.kind == lift.GROUND) & ~full.front
     usual = np.quantile(tints(full.picture[full.own & road]), (0.002, 0.998), 0)
