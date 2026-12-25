@@ -773,13 +773,20 @@ class Memory:
 
     def __post_init__(self) -> None:
         self.sure = [self._sure(v) for v in self.looks]
-        self.lights = {f: self._lights(f) for f in self.frames}
+        some = self.frames[:: max(1, len(self.frames) // 10)]
+        dry = not mirrors((self.looks[f].ring, self._small(f)) for f in some)
+        self.lights = {f: self._lights(f, dry) for f in self.frames}
 
-    def _lights(self, frame: int) -> np.ndarray:
+    def _small(self, frame: int) -> np.ndarray:
         picture = self.given.picture(frame)
         size = picture.shape[1] * 2 // WIDTH
-        small = picture.reshape(HEIGHT // 2, size, WIDTH // 2, size, 3).mean((1, 3))
-        return _lights(self.looks[frame], small).round().clip(-127, 127).astype(np.int8)
+        return picture.reshape(HEIGHT // 2, size, WIDTH // 2, size, 3).mean((1, 3))
+
+    def _lights(self, frame: int, dry: bool) -> np.ndarray:
+        view = self.looks[frame]
+        if dry:
+            return np.zeros((*view.what.shape, 3), np.int8)
+        return _lights(view, self._small(frame)).round().clip(-127, 127).astype(np.int8)
 
     @staticmethod
     def _sure(view: Look) -> np.ndarray:
@@ -814,6 +821,22 @@ class Memory:
         """Where in a frame places in the world are."""
         pose = self.given.scene.camera_pose(frame)
         return self.given.scene.camera.project((place - pose[:3, 3]) @ pose[:3, :3])
+
+
+def mirrors(frames: Iterable[tuple[Ring, np.ndarray]]) -> bool:
+    """Whether the road is wet and mirrors the lights: then it shows coloured stripes that stand upright in the
+    picture, whichever way the road runs. They cover 2 to 19 % of the road in three of the 21 videos of the page,
+    where one sees them, and at most 1.2 % in the others."""
+    from scipy import ndimage
+
+    much = []
+    for ring, picture in frames:
+        near = ring.of(picture.astype(np.float32))[(ring.slope < -0.1) & (ring.slope > -0.3)]
+        near = ndimage.gaussian_filter1d(near[:, np.abs(ring.around) < np.radians(40)], 1.5, axis=0)
+        more = near - ndimage.median_filter(near, (1, 51, 1), mode="nearest")
+        colour = (more.max(-1) - more.min(-1)) * (more.max(-1) > 8)
+        much.append(((ndimage.grey_opening(colour, (12, 1)) - 10) / 20).clip(0, 1).mean())
+    return float(np.mean(much)) > 0.017
 
 
 def _lights(view: Look, picture: np.ndarray) -> np.ndarray:
