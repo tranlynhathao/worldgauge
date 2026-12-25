@@ -926,3 +926,20 @@ def test_wide_gaps_are_painted_and_narrow_ones_left():
 
     near = ndimage.distance_transform_edt(~wide) <= lift.Painter.RIM + 1
     assert not painted[~near].any() and (done[~near & ~gap] == 120).all()
+
+
+def test_what_is_known_between_narrow_gaps_is_not_painted_over():
+    picture = np.full((1248, 2176, 3), 120, np.float32)
+    gap, narrow = np.zeros((2, *picture.shape[:2]), bool)
+    for at in range(304, 700, 20):  # a mesh of gaps, 8 pixels wide and 12 apart, beside a wide one
+        narrow[300:700, at : at + 8] = narrow[at : at + 8, 300:700] = True
+    gap[300:700, 760:900] = True
+    gap[496:504, 690:770] = True  # and one of them leads into it
+    gap |= narrow
+    picture[gap] = 0
+    done, painted = (painter := Flat())(picture, gap)
+    assert painted[300:700, 760:900].all() and not painted[:, :740].any()
+    np.testing.assert_array_equal(done[:, :740], picture[:, :740])
+    assert all(not shown[:, hidden].any() for shown, hidden in painter.shown)
+    untouched = Flat()
+    assert not untouched(picture, narrow)[1].any() and not untouched.shown
