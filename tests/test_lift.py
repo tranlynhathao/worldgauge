@@ -161,6 +161,15 @@ class Trunk(Beside):
         return away, colour, what
 
 
+class Child(Lane):
+    """The one who walks is small, so that the camera above sees the ground behind them."""
+
+    def objects(self, frame: int) -> list[Object]:
+        car, walker = super().objects(frame)
+        walker.pose[2, 3], walker.size[2] = 0.5, 1
+        return [car, walker]
+
+
 class Frames:
     """The frames of the video, painted when they are asked for. `light` makes some of them darker."""
 
@@ -444,6 +453,30 @@ def test_a_trunk_stays_upright_where_the_network_is_wrong_about_the_house_behind
         off = np.where(inner(trunk) & trunk, view.far - np.log(np.where(trunk, true, 1)), np.nan)
         rows = np.nanmedian(off[np.isfinite(off).sum(1) > 3], 1)
         assert len(rows) > 60 and np.abs(rows).max() < 0.1 and np.ptp(rows) < 0.03
+
+
+def test_behind_somebody_the_ground_goes_on_as_the_video_has_it(small):
+    """On the right it was measured three metres lower from 17 m on, but the video shows a flat place."""
+    lane = Child()
+    given = filmed(lane, Frames(lane))
+    x, y = np.indices(given.earth.height.shape) * lidar.CELL + given.earth.low[:, None, None]
+    given.earth.height[(x > 17) & (y < -1.5)] = -3
+    steady, looks = lift.steadied(given)
+    memory = lift.Memory(given, looks)
+    for frame in (3, 6):
+        one = lift.above(memory, lift.look(given, frame, steady), frame)
+        size = lift.COARSE
+        slope = one.top - (np.arange(lift.HIGH // size) + 0.5) * size / lift.FOCAL
+        way = one.stand.face + lift.SIDE - (np.arange(lift.WIDE // size) + 0.5) * size / lift.FOCAL
+        rays, eye = lift.rays(way, slope), one.stand.eye + np.array([0, 0, one.up])
+        hidden, true = (
+            lane.cast(eye, rays.reshape(-1, 3), frame, without=v)[k].reshape(one.behind.shape)
+            for v, k in (((), 2), (("walker",), 0))
+        )
+        ground = (rays[..., 2] * true + eye[2] < 0.01) & (true * rays[..., 0] + eye[0] > 18)
+        behind = (hidden == WALKER) & ground
+        assert behind.sum() > 5
+        assert np.abs(one.behind - np.log(true))[behind].max() < 0.1 and one.lies[behind].all()
 
 
 def test_a_gap_is_as_deep_as_what_lies_behind_it():

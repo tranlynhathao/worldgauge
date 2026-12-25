@@ -1425,6 +1425,10 @@ def _behind(
     level = eye[2] - float(earth.level(view.ring.eye[None])[0])
     flat = np.where(np.isfinite(flat), flat, np.where(down, level / np.maximum(-slope, 0.012), 400)[:, None])
     flat = np.log(flat.clip(1, 400))
+    if (shown := back & (what == GROUND)).any():  # it goes on from what the frame shows of it around the gap
+        plain = np.log(level / np.maximum(-slope, 0.012))[:, None]
+        more = spread(np.where(shown, close - plain, 0)[..., None], shown[..., None].astype(np.float32))[..., 0]
+        flat = np.where(np.abs(flat - plain - more) < STEP, flat, plain + more)
     lies = np.where(back, what == GROUND, (flat < wall + 0.03) | ground)
     far = np.where(back, close, np.where(lies, flat, wall)).astype(np.float32)
     # Better than all of this is what other frames show there.
@@ -1432,9 +1436,9 @@ def _behind(
     told, kinds = _stands(memory.looks, memory.clear, _others(frame, memory.clear), stand, far.shape, up, top)
     there = np.isfinite(told) & ~back
     told = _going_on(told, kinds, close, what, back)
-    # But a gap shows what is behind the closest thing beside it, and never that thing itself.
+    # But a gap shows what is behind the closest thing beside it, and never that thing itself, but for the ground.
     near = ndimage.minimum_filter(np.where(known, close, np.inf), 9)
-    there &= (told > near + 2 * STEP) | (far < told + STEP) | np.isinf(near)
+    there &= (kinds == GROUND) | (told > near + 2 * STEP) | (far < told + STEP) | np.isinf(near)
     even = (kinds == GROUND) & (np.abs(flat - told) < 0.2)  # the ground was measured
     far, lies = np.where(there, np.where(even, flat, told), far), np.where(there, kinds == GROUND, lies)
     # A cell right beside a gap goes with it if it is closer, or what is in front would run into the gap.
