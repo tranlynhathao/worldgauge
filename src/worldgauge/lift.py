@@ -403,7 +403,10 @@ class Steady:
 
     scale: np.ndarray  # for every frame and each of `STEPS`: what to add to the logarithm of a distance
     missed: float = 0.0  # the share of the road that lies somewhere else even so
-    tables: np.ndarray | None = None  # for every frame what the drive says of trees and buildings (`parallax.py`)
+    # For every frame what the drive says of trees and buildings (`parallax.py`): usually, and of each of them, in
+    # small pictures.
+    tables: np.ndarray | None = None
+    placed: np.ndarray | None = None
     shift: np.ndarray | None = None  # to add to the logarithm of the distance of what stands, in small pictures
     # Beside things that are closer: how far away it is, how much that counts, and whether a tree there is a wood.
     beside: np.ndarray | None = None
@@ -678,7 +681,7 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
     measured = (what == GROUND) & np.isfinite(true)
     stands = np.isin(what, STANDING if steady.thick else (TREE, BUILT))
     if steady.tables is not None:
-        far[stands] += parallax.told(steady.tables[frame], far, stands)
+        far[stands] += parallax.taken(steady.placed[frame], steady.tables[frame], far, stands)
     if steady.thick:
         far = np.where(stands, far, far + _missed(true - far, measured))
     elif measured.any():  # where it was not measured the ground goes on from where it was
@@ -832,7 +835,7 @@ class Glance(NamedTuple):
 
     far: np.ndarray  # what the network says
     off: np.ndarray  # how much further away the ground was measured, or not a number
-    stands: np.ndarray  # trees and buildings
+    kind: np.ndarray  # the group of trees and of buildings, and 0 for everything else
     light: np.ndarray  # its logarithm, or not a number for the sky and for what may move by itself
 
 
@@ -845,12 +848,13 @@ def _glance(given: Given, frame: int, steady: Steady) -> Glance:
     light = twice.of(given.picture(frame) @ np.array([0.3, 0.59, 0.11], np.float32))[: 2 * high]
     light = np.pad(light, ((0, 2 * high - len(light)), (0, 0)), mode="edge")
     light = _log(light.reshape(high, 2, wide, 2).mean((1, 3)))
-    stands = np.isin(what, (TREE, BUILT)) & ring.shown
-    return Glance(far, off, stands, np.where(stands | (what == GROUND) & ring.shown, light, np.nan))
+    kind = np.where(np.isin(what, (TREE, BUILT)) & ring.shown, what, 0)
+    return Glance(far, off, kind, np.where(ring.shown & ((kind > 0) | (what == GROUND)), light, np.nan))
 
 
-def _passed(given: Given, small: Sequence[Glance], long: np.ndarray, frame: int) -> tuple[np.ndarray, np.ndarray]:
-    """The votes of one frame on how far away trees and buildings are, by what the frames before and after show."""
+def _passed(given: Given, small: Sequence[Glance], long: np.ndarray, frame: int) -> tuple[np.ndarray, ...]:
+    """The votes of one frame on how far away trees and buildings are, by what the frames before and after show: on
+    what is usual, and on each of them."""
     here, ring, others = small[frame], Ring(given.scene, frame, COARSE), parallax.driven(long, frame)
     fits = np.zeros((len(parallax.MORE) + 1, *here.far.shape), np.float32)
     for other in others:
@@ -859,7 +863,8 @@ def _passed(given: Given, small: Sequence[Glance], long: np.ndarray, frame: int)
             x, y, _ = seen(there, ring.eye + ring.rays * np.exp(here.far + np.float32(more))[..., None])
             inside = (x > 1) & (x < light.shape[1] - 1) & (y > 1) & (y < len(light) - 1)
             fit += parallax.alike(here.light, np.where(inside, _sample(light, x, y), np.nan)) / len(others)
-    return parallax.votes(here.far, fits, here.stands, here.off)
+    usual = parallax.votes(here.far, fits, here.kind > 0, here.off)
+    return *usual, parallax.of_each(here.far, fits, here.kind)
 
 
 def _agreed(looks: Sequence[Look], frame: int, others: Iterable[int] = (-6, -4, -2, 2, 4, 6)) -> np.ndarray:
@@ -1079,19 +1084,28 @@ def _do(item: object) -> object:
     return _doing(item)
 
 
-def _tables(given: Given, steady: Steady, parts: int) -> np.ndarray:
-    """For every frame what has to be added to the distances of trees and buildings. The frames around it vote too,
-    so that this changes slowly."""
+def _tables(given: Given, steady: Steady, parts: int) -> tuple[np.ndarray, np.ndarray]:
+    """For every frame what has to be added to the distances of trees and buildings: what is usual, for which the
+    frames around it vote too, so that this changes slowly, and then for each of them."""
     frames = range(FRAMES)
     way = np.stack([given.scene.camera_pose(f)[:2, 3] for f in frames])
     long = np.r_[0, np.cumsum(np.linalg.norm(np.diff(way, axis=0), axis=1))]
     small = list(_each(lambda f: _glance(given, f, steady), frames, parts))
-    votes = zip(*_each(lambda f: _passed(given, small, long, f), frames, parts), strict=True)
-    votes, out = [np.stack(v) for v in votes], []
+    *votes, own = zip(*_each(lambda f: _passed(given, small, long, f), frames, parts), strict=True)
+    votes, tables = [np.stack(v) for v in votes], []
     for f in frames:
         near = (1 - np.abs(np.arange(FRAMES) - f) / 7).clip(0, 1).astype(np.float32)
-        out.append(parallax.settled(*(np.tensordot(near / near.sum(), v, 1) for v in votes)))
-    return np.stack(out)
+        tables.append(parallax.settled(*(np.tensordot(near / near.sum(), v, 1) for v in votes)))
+    slope = Ring(given.scene, 0, COARSE).slope
+
+    def placed(f: int) -> np.ndarray:
+        far, off, kind, _ = small[f]
+        stands = kind > 0
+        usual, foot = parallax.told(tables[f], far, stands), parallax.feet(far, stands, off, slope)
+        more = parallax.placed(far, kind, own[f], usual, foot)
+        return np.stack([np.where(stands, far, np.nan), more]).astype(np.float16)
+
+    return np.stack(tables), np.stack(list(map(placed, frames)))
 
 
 def steadied(given: Given, parts: int = 1) -> tuple[Steady, list[Look]]:
@@ -1100,7 +1114,7 @@ def steadied(given: Given, parts: int = 1) -> tuple[Steady, list[Look]]:
     frames = range(FRAMES)
     offsets, missed = zip(*_each(lambda f: _offsets(given, f), frames, parts), strict=True)
     steady = Steady(scales(np.stack(offsets)), float(np.nanmedian(missed)))
-    steady.tables = _tables(given, steady, parts)
+    steady.tables, steady.placed = _tables(given, steady, parts)
     looks = list(_each(lambda f: look(given, f, steady, COARSE), frames, parts))
     still = [set() for _ in frames]
     for way in _followed(looks):
@@ -1411,6 +1425,10 @@ def _behind(
     level = eye[2] - float(earth.level(view.ring.eye[None])[0])
     flat = np.where(np.isfinite(flat), flat, np.where(down, level / np.maximum(-slope, 0.012), 400)[:, None])
     flat = np.log(flat.clip(1, 400))
+    if (shown := back & (what == GROUND)).any():  # it goes on from what the frame shows of it around the gap
+        plain = np.log(level / np.maximum(-slope, 0.012))[:, None]
+        more = spread(np.where(shown, close - plain, 0)[..., None], shown[..., None].astype(np.float32))[..., 0]
+        flat = np.where(np.abs(flat - plain - more) < STEP, flat, plain + more)
     lies = np.where(back, what == GROUND, (flat < wall + 0.03) | ground)
     far = np.where(back, close, np.where(lies, flat, wall)).astype(np.float32)
     # Better than all of this is what other frames show there.
@@ -1418,9 +1436,9 @@ def _behind(
     told, kinds = _stands(memory.looks, memory.clear, _others(frame, memory.clear), stand, far.shape, up, top)
     there = np.isfinite(told) & ~back
     told = _going_on(told, kinds, close, what, back)
-    # But a gap shows what is behind the closest thing beside it, and never that thing itself.
+    # But a gap shows what is behind the closest thing beside it, and never that thing itself, but for the ground.
     near = ndimage.minimum_filter(np.where(known, close, np.inf), 9)
-    there &= (told > near + 2 * STEP) | (far < told + STEP) | np.isinf(near)
+    there &= (kinds == GROUND) | (told > near + 2 * STEP) | (far < told + STEP) | np.isinf(near)
     even = (kinds == GROUND) & (np.abs(flat - told) < 0.2)  # the ground was measured
     far, lies = np.where(there, np.where(even, flat, told), far), np.where(there, kinds == GROUND, lies)
     # A cell right beside a gap goes with it if it is closer, or what is in front would run into the gap.
