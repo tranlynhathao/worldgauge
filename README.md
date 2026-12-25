@@ -2,7 +2,7 @@
 
 Checks generated driving worlds against the 3D scenes they were made from, object by object.
 
-[![The viewer. A silver car drives along an avenue at sunset that was rebuilt in 3D from a generated video. A red, see-through car and a red figure marked Missing person, 37 m show who is in the labels and not in the video. Beside it are that video and a table of who was found in each of seven weathers.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=avenue)
+[![The viewer on a street by the water at sunset. A red figure in a red box, marked A person should be here, 13 m, stands on an empty path, next to two people whom the video does show. Beside it are the generated video with boxes around everybody it was asked for, the laser picture of that person from the real drive, the plan that Cosmos was given, and the same place in all seven weathers: somebody is there in four of them and nobody in three.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=crowd&weather=Golden_hour)
 
 **[Walk through three of the streets in the browser](https://tranlynhathao.github.io/worldgauge/)**
 
