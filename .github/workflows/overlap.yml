@@ -6,6 +6,7 @@ on:
     inputs:
       streets: { description: Which ones, required: true }
       what: { description: "whole, away, names, lift", default: '["whole", "away", "names"]' }
+      frames: { description: "Which frames to try", default: "0,32,64,96,120" }
       whole: { description: "The run that enlarged the frames", default: "51689289182" }
       other: { description: "The run that measured and named", default: "51688598982" }
 
@@ -73,6 +74,33 @@ jobs:
       - run: uv run rebuild/repair.py --finer finer.pth --views frames --part ${{ matrix.part }}/4 --out pictures
       - uses: actions/upload-artifact@v7
         with: { name: "whole-${{ matrix.street }}-${{ matrix.part }}", path: pictures, retention-days: 14 }
+
+  tries:
+    name: Tries ${{ matrix.street }}
+    if: contains(inputs.what, 'tries')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy: { fail-fast: false, matrix: { street: "${{ fromJSON(inputs.streets) }}" } }
+    env: { STREET: "${{ matrix.street }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - run: uv pip install scipy==1.16.3
+      - run: jq -r --arg name "${STREET%-*}" --arg weather "${STREET##*-}" "$WHICH" web/streets.json >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v7
+        with: { run-id: "${{ inputs.whole }}", github-token: "${{ github.token }}", pattern: "whole-${{ matrix.street }}-*", path: given/whole, merge-multiple: true }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "${{ inputs.other }}", github-token: "${{ github.token }}", pattern: "away-${{ matrix.street }}-*", path: given/away, merge-multiple: true }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "${{ inputs.other }}", github-token: "${{ github.token }}", pattern: "names-${{ matrix.street }}-*", path: given/names, merge-multiple: true }
+      - run: |
+          curl -sSfL --retry 5 -o lama.onnx https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx
+          echo "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6  lama.onnx" | sha256sum -c
+          ls given/* | head -20; nproc; free -g
+      - run: OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 uv run --no-sync python trial/tries.py "$STREET" given lama.onnx tries "${{ inputs.frames }}" "$(nproc)"
+      - uses: actions/upload-artifact@v7
+        with: { name: "tries-${{ matrix.street }}", path: tries, retention-days: 7 }
 
   lift:
     name: Lift ${{ matrix.street }}

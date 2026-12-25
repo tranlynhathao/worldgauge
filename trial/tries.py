@@ -1,0 +1,49 @@
+"""tries.py STREET-WEATHER GIVEN PAINTER OUT FRAME,… PARTS: single frames from above, and what the painter was given for them."""
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from worldgauge import cosmos, detect, lidar, lift
+from worldgauge.scene import FRAMES
+
+name, folder, weights, out, wanted, parts = sys.argv[1:]
+folder, out, wanted, parts = Path(folder), Path(out), [int(f) for f in wanted.split(",")], int(parts)
+out.mkdir(parents=True, exist_ok=True)
+street, weather = name.rsplit("-", 1)
+one = next(s for s in json.loads(Path("web/streets.json").read_text()) if s["name"] == street)
+from worldgauge import archive  # noqa: E402
+
+store = cosmos.Store(Path("data"))
+entries = archive.load_index(Path(f"measurements/{one['set']}/sample.csv.gz"))
+entries = [e for e in entries if (v := cosmos.Video.named(e.name)).clip.startswith(one["clip"]) and v.chunk == one["chunk"] and v.weather == weather]
+[(video, path)] = store.videos(entries).items()
+scene = store.scene(video.clip, video.chunk)
+way = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
+earth = lidar.Ground.under(np.concatenate([lidar.still(s, scene) for s in lidar.along(scene)]), way)
+light = np.stack([frame[480:].mean(-1) for _, frame in detect.frames(path, range(0, FRAMES, 3))])
+given = lift.Given.read(folder, scene, earth, lift.lowered(light))
+start = time.time()
+steady, looks = lift.steadied(given, parts)
+print(name, "missed", round(steady.missed, 4), "thick", steady.thick, "steadied", round(time.time() - start), "s", flush=True)
+memory = lift.Memory(given, looks)
+print("memory", round(time.time() - start), "s", flush=True)
+painter = lift.Painter(Path(weights))
+
+
+def draw(f):
+    return lift.above(memory, lift.look(given, f, steady), f, True)
+
+
+for one in lift._each(draw, wanted, parts):
+    f = one.frame
+    done = lift.finished(one, (), painter)
+    Image.fromarray(done.picture).save(out / f"{f:03}.jpg", quality=93, subsampling=0)
+    Image.fromarray(one.picture).save(out / f"{f:03}-given.jpg", quality=95, subsampling=0)
+    Image.fromarray(one.mine).save(out / f"{f:03}-mine.jpg", quality=95, subsampling=0)
+    masks = (one.sure * 100).astype(np.uint8), 255 * one.front.astype(np.uint8), 255 * one.own.astype(np.uint8)
+    Image.fromarray(np.stack(masks, -1)).save(out / f"{f:03}-masks.png")
+    print(f, "own", round(float(one.own.mean()), 3), "painted", round(float((one.sure < 0.98).mean()), 4), round(time.time() - start), "s", flush=True)
