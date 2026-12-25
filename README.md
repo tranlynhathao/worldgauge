@@ -53,11 +53,14 @@ A judge that errs now and then is of use only to those who know how often. World
 | 798 made-up people in the labels | not find them | called 12 of them drawn (**1.5 %**) |
 | 441 made-up vehicles in the labels | not find them | called none of them drawn |
 | 725 people pasted into the 79 places where somebody is missing | see them | saw **98 %**, and in every place at least three quarters |
+| Those 79 people, and 5 who may be missing, put back into the videos | find them | found 81 of the 84 (**96 %**) |
 | 200 looks that a person judged without knowing its answer | say the same | did in 143 of 152 (**94 %**), and in 36 it could not tell |
 
 **Made-up people.** Each is one of the scene's own road users, up to 8 m further along their way or 3 m beside it, where the scene has nobody. The judge does not know which labels are made up, and nobody told Cosmos to draw these, so whoever it finds for one is a mistake. Proteomics counts its false matches this way ([Elias and Gygi, 2007](https://doi.org/10.1038/nmeth1019)).
 
 **Pasted people.** Wherever somebody is missing, people whom Cosmos drew elsewhere are cut out and pasted in, as large as they should be there and in the light and haze of that place, and both models look again. "Missing" stands only if they see at least three quarters of them. Choose a red mark in the viewer to see the empty place next to the same place with somebody in it.
+
+**People put back.** This is the whole way round. The missing people walk and ride through the videos as the viewer's *Put them back* draws them, in the light and the haze of the street and behind what stands in front of them. Both models look at these videos as they looked at the originals, and the judge follows and pairs what they find by the same rules. Three people are still not found: one stands in thick fog, one rides along behind a tree, and one is a child in a rain so blurred that only the detector sees them. Of the 182 verdicts on everybody else in these videos 8 changed as well: figures and labels are paired anew when there are more of them, and a few verdicts are close calls.
 
 **A person's answers.** The looks were drawn at random from all 140 videos, and in 12 of them the person was not sure. The other tests are on the 21 videos in the viewer.
 
@@ -102,6 +105,8 @@ uv run worldgauge repair --judged findings.jsonl --out repaired
 ```
 
 For every video this gives the scene's label files without whoever is missing, and in `boxes.json` the boxes in the picture, in the form of COCO. Each box lies around the figure that was found, which may be a step beside its label. What there is no telling of is marked as a crowd, which COCO's tools neither reward nor punish. In the 21 videos of the viewer, the labels put 5,243 boxes on people who should be in plain view. 2,472 of them go, because Cosmos drew nobody there.
+
+`complete` goes the other way and leaves the labels as they are: it draws the missing people into the video, from pictures that `rebuild/photograph.mjs` takes of the viewer. `.github/workflows/complete.yml` does this for the 21 videos and has the models look again.
 
 `witness` asks the real car's LiDAR what stood before each object, and `cases` draws looks at random for a person to judge by eye, which tells how often the detector itself is wrong. `trust` turns the answers into a corrected result.
 
