@@ -700,6 +700,20 @@ def test_a_frame_of_another_light_goes_on_from_what_is_known():
     assert np.quantile(off[cells.x < 40], 0.9) < 0.04 and off[cells.x < 80].max() < 0.15
 
 
+def test_the_light_of_a_gap_does_not_drift_from_one_frame_to_the_next():
+    """The frame before has filled it in, in the red light of a car that passes there. The next one has no such
+    light, and must not take on all of it."""
+    shape, cells = (80, 120), spots((80, 120))
+    own, sure = (cells.x < 40).astype(np.float32), np.ones(len(cells.x), np.float32)
+    away = np.hypot(cells.x - 90, cells.y - 40)
+    off = 0.1 + np.exp(-((away / 20) ** 2))[:, None] * np.array([0.6, 0.35, 0.2])
+    drifts, kept = lift._light(off, sure, cells, shape), lift._light(off, sure, cells, shape, own)
+    assert drifts[away < 5, 0].min() > 0.55 and kept[away < 5, 0].max() < 0.45
+    np.testing.assert_allclose(kept[cells.x < 40], 0.1, atol=0.03)
+    # Where the frame shows nothing itself, what others have filled in is all there is.
+    np.testing.assert_array_equal(lift._light(off, sure, cells, shape, 0 * own), drifts)
+
+
 def test_nothing_gets_lighter_or_more_coloured_than_it_is_seen_anywhere():
     """At the edge of the bonnet the road mirrors the blue of the sky, and in another frame it is grey. Next to
     it a bright sky is seen where the other frame shows something dark."""
