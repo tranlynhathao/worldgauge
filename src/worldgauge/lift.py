@@ -916,36 +916,66 @@ def _going_on(
     return out
 
 
-def _foot(view: Look) -> tuple[np.ndarray, np.ndarray]:
-    """For trees how far away the ground is that ends right below them: in the last row that shows it, and in the
-    next, as far away a row is many metres deep. Not numbers where something else is there."""
-    high, wide = view.what.shape
-    tree, down = view.what == TREE, np.maximum(-view.ring.slope[:high], 1e-3)
-    row = np.minimum.accumulate(np.where(tree, high, np.arange(high)[:, None])[::-1], 0)[::-1]
-    at = row.clip(1, high - 1), np.arange(wide)
-    foot = np.where(tree & (row < high) & (view.what[at] == GROUND), view.far[at], np.nan)
-    return foot, foot + np.log((down[at[0]] / down[at[0] - 1]).clip(1, 3))
-
-
-def _woods(view: Look, far: np.ndarray) -> np.ndarray:
-    """Where trees are a wood in the distance and no trunk that others look past: wide, and `far`, which they tell,
-    is where the ground below ends."""
+def _lying(some: np.ndarray, between: np.ndarray, gap: int) -> np.ndarray:
+    """The parts of `some` that are wider than high, also with a little of `between` in them, and no trunks."""
     from scipy import ndimage
 
-    tree, wide = view.what == TREE, 3 * REACH // (2 * view.ring.part)
-    wood = ndimage.binary_closing(np.pad(tree, wide), np.ones((1, wide)))[wide:-wide, wide:-wide]
-    wood = ndimage.binary_opening(wood & (tree | np.isin(view.what, THINGS)), np.ones((1, wide))) & tree
-    foot, further = _foot(view)
+    def long(v: np.ndarray, along: tuple[tuple[int, ...], tuple[int, ...]]) -> np.ndarray:
+        pieces, _ = ndimage.label(v, np.outer(*along))
+        return np.bincount(pieces.ravel())[pieces]
+
+    row, across, down = np.ones((1, gap)), ((0, 1, 0), (1, 1, 1)), ((1, 1, 1), (0, 1, 0))
+    wide = long(ndimage.binary_closing(np.pad(some, gap), row)[gap:-gap, gap:-gap] & (some | between), across)
+    trunk = some & (wide < gap)
+    trunk &= long(trunk, down) > np.maximum(wide, gap // 3)
+    for above, here, more in zip(trunk, trunk[1:], some[1:], strict=False):
+        here |= above & more  # it goes on through a hedge
+    return some & (wide >= long(some, down)) & ~trunk
+
+
+def _between(some: np.ndarray) -> np.ndarray:
+    """Along every row also what lies between two known cells, evenly from one to the other."""
+    known, at = np.isfinite(some), np.arange(some.shape[1])
+    left = np.maximum.accumulate(np.where(known, at, 0), 1)
+    right = np.minimum.accumulate(np.where(known, at, at[-1])[:, ::-1], 1)[:, ::-1]
+    a, b = (np.take_along_axis(some, k, 1) for k in (left, right))
+    return a + (b - a) * (at - left) / np.maximum(right - left, 1)
+
+
+def _woods(view: Look, clear: np.ndarray, far: np.ndarray, kinds: np.ndarray) -> np.ndarray:
+    """Where trees are a wood in the distance and no trunk that others look past: wider than high, and for the
+    others too it is a wood, which stands (`far`) where the ground below it ends."""
+    from scipy import ndimage
+
+    tree, things = view.what == TREE, np.isin(view.what, THINGS)
+    wide, reach = 3 * REACH // (2 * view.ring.part), REACH // (4 * view.ring.part)
+    wood = _lying(tree, things, wide)
+    # How far away the ground is in the last row that shows it below them, and in the next, as far away a row is
+    # many metres deep. Beside somebody closer this frame knows it no better than it knows the wood.
+    high, down = len(tree), np.maximum(-view.ring.slope[: len(tree)], 1e-3)
+    row = np.minimum.accumulate(np.where(tree, high, np.arange(high)[:, None])[::-1], 0)[::-1]
+    at = row.clip(1, high - 1), np.arange(tree.shape[1])
+    foot = np.where(np.isfinite(far), far, np.where(clear, view.far, np.nan))[at]
+    foot[~tree | (row == high) | (view.what[at] != GROUND)] = np.nan
+    further = foot + np.log((down[at[0]] / down[at[0] - 1]).clip(1, 3))
+    behind = tree & things[at]
+    foot, further = (np.where(behind, _between(v), v) for v in (foot, further))
     if not (stands := np.isfinite(foot)).any():
         return stands
     at = _nearest(stands, wide)
     foot, further = foot[at], further[at]
     if not (told := wood & np.isfinite(far) & np.isfinite(foot)).any():
         return told
-    fits = told & (foot > np.log(25)) & (far > foot - 0.25) & (far < further + 0.25)
-    around = 2 * (REACH // (4 * view.ring.part)) + 1
-    every, those = (ndimage.uniform_filter(1.0 * v, around) for v in (told, fits))
-    return wood & (those > 0.9 * every)[_nearest(told)]  # it goes on where they tell nothing
+    near, last, away = (LIFT * FOCAL / np.exp(v) for v in (foot, further, far))  # as pixels of a lift
+    fits = told & (foot > np.log(25)) & (away < near + 5) & (away > last - 5)
+    every, those = (ndimage.uniform_filter(1.0 * v, 2 * reach + 1) for v in (told, fits))
+    wood &= (those > 0.9 * every)[_nearest(told, wide)]  # it goes on where they tell nothing
+    if not (wood := _lying(wood, things, wide)).any():
+        return wood
+    pieces, many = ndimage.label(wood | things, np.ones((3, 3)))  # it goes on behind somebody
+    every, those = (np.bincount(pieces[v & told & wood], minlength=many + 1) for v in (tree, kinds == TREE))
+    wood &= (those > 0.5 * every)[pieces]
+    return tree & ndimage.binary_dilation(wood, np.ones((3, 1)), iterations=reach)  # and its ragged edges
 
 
 def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.ndarray], frame: int) -> np.ndarray:
@@ -955,7 +985,12 @@ def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.n
 
     view = looks[frame]
     far, kinds = _stands(looks, clear, _others(frame, clear), view.ring, view.far.shape)
-    known, wood = np.isfinite(far), _woods(view, far)
+    known, wood = np.isfinite(far), _woods(view, clear[frame], far, kinds)
+    if wood.any():  # it goes on from one side of somebody to the other
+        told = wood & known & (kinds == TREE)
+        rest = wood & ~told
+        far[rest] = spread(np.where(told, far, 0)[..., None], 1.0 * told[..., None])[rest, 0]
+        known, kinds = known | wood, np.where(wood, TREE, kinds)
     some = known & (wood | (kinds != TREE) & np.isin(view.what, (GROUND, BUILT)))
     if not some.any():
         return np.zeros((3, *far.shape), np.float16)
@@ -967,13 +1002,8 @@ def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.n
         away = ndimage.distance_transform_edt(~np.isfinite(things))
         share = np.where(zone, ((reach - away) / (reach / 4)).clip(0, 1), 0)
         share *= (ndimage.distance_transform_edt(np.pad(known, 1, mode="edge"))[1:-1, 1:-1] / 4).clip(0, 1)
-    off = far - view.far
-    if (low := ndimage.binary_opening(wood & (off > 0.25) & (off < 1.1), np.ones((1, round(1.5 * reach))))).any():
-        pieces, _ = ndimage.label(wood, np.ones((3, 3)))
-        low = np.isin(pieces, np.unique(pieces[low]))
-        rest = (view.what == TREE) & ~low
-        inner = ndimage.distance_transform_edt(~rest) / reach if rest.any() else np.ones(far.shape)
-        share = np.where(low, np.maximum(share, inner.clip(0, 1)), share)
+    rest = (view.what == TREE) & ~wood
+    share[wood] = (ndimage.distance_transform_edt(~rest)[wood] / reach).clip(0, 1) if rest.any() else 1
     at = _nearest(some)  # up to the outlines of everything else
     share = np.where(some | ~known, share, share[at])
     return np.stack([far[at], share, wood[_nearest(view.what == TREE)]]).astype(np.float16)
