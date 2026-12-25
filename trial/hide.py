@@ -22,13 +22,13 @@ out.mkdir(parents=True, exist_ok=True)
 HIDES, SOURCE = (0.10, 0.20), Path(lift.__file__).read_text()
 
 
-def nearby(cells):
-    """What is seen around a place reaches so many cells."""
-    return [("NEARBY = 9 ", f"NEARBY = {cells} ")]
+def slopes(times):
+    """The bounds may change so many times as much from cell to cell."""
+    return [("SLOPES = (0.004, 0.01, 0.01, 0.01)", f"SLOPES = ({0.004 * times}, {0.01 * times}, {0.01 * times}, {0.01 * times})")]
 
 
 CHANGES = {
-    "bounds": [], "bounds5": nearby(5), "bounds15": nearby(15),
+    "slopes": [], "slopes0.4": slopes(0.4), "slopes2.5": slopes(2.5),
     "free": [("    return now[:, :1] + now[:, 1:] - theirs\n", "    return more\n")],
 }
 MODULES = {}
@@ -85,12 +85,18 @@ def measured(f):
         hidden.append((hide, here, less(view, 1, hide)))
     road = (full.kind == lift.GROUND) & ~full.front
     usual = np.quantile(tints(full.picture[full.own & road]), (0.002, 0.998), 0)
+    unbound = np.log(MODULES["free"].above(memory, view, f, True).picture.astype(np.float32) + 8)
     for which, module in MODULES.items():
         real = module.above(memory, view, f, True)
         gap = ~real.own & road & (real.sure > 0.5)
         tint = tints(real.picture[gap])
         strange = np.maximum(tint - usual[1], usual[0] - tint).max(-1)
         row = {"scene": name, "frame": f, "way": which, "strange": (strange > 0.05).mean(), "most": np.quantile(strange, 0.99)}
+        # How sharply what the bounds take away changes over eight pixels: an edge that nobody painted.
+        less = (np.log(real.picture.astype(np.float32) + 8) - unbound) * gap[..., None]
+        for axis in (0, 1):
+            step = np.abs(np.roll(less, -8, axis) - less).max(-1)[gap & np.roll(gap, -8, axis)]
+            row[f"edge{axis}"] = np.quantile(step, 0.999)
         shown = [real.picture]
         for hide, here, one in hidden:
             done = module.above(here, one, f, True)
