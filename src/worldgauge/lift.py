@@ -39,6 +39,7 @@ LOW = -0.40  # the lens sees nothing below this slope
 COARSE = 4  # pixels to one of the small pictures in which frames are compared
 WINDOWS = 10  # `away.py` looks at so many parts of a video, each with a scale of its own
 RIM = 3  # pixels around a thing that still show some of it
+TOUCH = 0.2  # between two things in front of each other a gap opens only if their distances differ by more
 STEPS = np.arange(np.log(4), np.log(150), 0.2)  # distances as the network gives them, as logarithms
 EVERY = 8  # in one of so many frames a network paints what no frame shows, and the others take it from there
 SMALL = 4  # pixels to one of the small pictures that a film carries below its own
@@ -403,7 +404,8 @@ class Steady:
     scale: np.ndarray  # for every frame and each of `STEPS`: what to add to the logarithm of a distance
     missed: float = 0.0  # the share of the road that lies somewhere else even so
     shift: np.ndarray | None = None  # to add to the logarithm of the distance of what stands, in small pictures
-    beside: np.ndarray | None = None  # how far away it is beside things that are closer, and how much that counts
+    # Beside things that are closer: how far away it is, how much that counts, and whether a tree there is a wood.
+    beside: np.ndarray | None = None
     # For every frame the logarithm of how far away its cars and people are, by their numbers.
     things: list[dict[int, float]] = field(default_factory=lambda: [{} for _ in range(FRAMES)])
     still: list[set[int]] | None = None
@@ -683,9 +685,9 @@ def look(given: Given, frame: int, steady: Steady, part: int = 1) -> Look:
         y, x = (np.indices(far.shape) + 0.5) * size
         more = _sample(steady.shift[frame].astype(np.float32), x, y)
         far = np.where(np.isin(what, (TREE, BUILT)), far + more, far)
-        told, share = (_sample(v.astype(np.float32), x, y) for v in steady.beside[frame])
-        further = np.maximum(told - far, 0) * share
-        far = np.where(np.isin(what, (GROUND, BUILT)) & ~measured, far + further, far)
+        told, share, wood = (_sample(v.astype(np.float32), x, y) for v in steady.beside[frame])
+        further = np.isin(what, (GROUND, BUILT)) | ((what == TREE) & (wood > 0.5))
+        far = np.where(further & ~measured, far + np.maximum(told - far, 0) * share, far)
     about, still = {}, set()
     parked = ring.of(given.parked(frame), 0) if steady.still is None else None
     for n, kind, box in found:
@@ -867,6 +869,8 @@ def _stands(
     """The ground and what stands on it, also behind everybody: for every cell of a small picture, as seen from
     `stand`, how far away the closest of it is on which several of these frames agree, or not a number, and its
     group."""
+    from scipy import ndimage
+
     far, kinds = [], []
     for f in frames:
         view, some = looks[f], clear[f]
@@ -890,7 +894,8 @@ def _stands(
     first = enough.argmax(0)[None]
     middle = first + (np.take_along_axis(agree, first, 0) - 1) // 2
     out = np.where(enough.any(0), np.take_along_axis(far, middle, 0)[0], np.nan)
-    at = _nearest(np.isfinite(out), 2.5)  # a frame from further away leaves some cells out
+    usual = ndimage.median_filter(out[_nearest(np.isfinite(out))], 5)
+    at = _nearest(np.abs(out - usual) < STEP, 2.5)  # a frame from further away leaves some cells out
     return out[at], np.take_along_axis(kinds, middle, 0)[0][at]
 
 
@@ -911,17 +916,49 @@ def _going_on(
     return out
 
 
+def _foot(view: Look) -> tuple[np.ndarray, np.ndarray]:
+    """For trees how far away the ground is that ends right below them: in the last row that shows it, and in the
+    next, as far away a row is many metres deep. Not numbers where something else is there."""
+    high, wide = view.what.shape
+    tree, down = view.what == TREE, np.maximum(-view.ring.slope[:high], 1e-3)
+    row = np.minimum.accumulate(np.where(tree, high, np.arange(high)[:, None])[::-1], 0)[::-1]
+    at = row.clip(1, high - 1), np.arange(wide)
+    foot = np.where(tree & (row < high) & (view.what[at] == GROUND), view.far[at], np.nan)
+    return foot, foot + np.log((down[at[0]] / down[at[0] - 1]).clip(1, 3))
+
+
+def _woods(view: Look, far: np.ndarray) -> np.ndarray:
+    """Where trees are a wood in the distance and no trunk that others look past: wide, and `far`, which they tell,
+    is where the ground below ends."""
+    from scipy import ndimage
+
+    tree, wide = view.what == TREE, 3 * REACH // (2 * view.ring.part)
+    wood = ndimage.binary_closing(np.pad(tree, wide), np.ones((1, wide)))[wide:-wide, wide:-wide]
+    wood = ndimage.binary_opening(wood & (tree | np.isin(view.what, THINGS)), np.ones((1, wide))) & tree
+    foot, further = _foot(view)
+    if not (stands := np.isfinite(foot)).any():
+        return stands
+    at = _nearest(stands, wide)
+    foot, further = foot[at], further[at]
+    if not (told := wood & np.isfinite(far) & np.isfinite(foot)).any():
+        return told
+    fits = told & (foot > np.log(25)) & (far > foot - 0.25) & (far < further + 0.25)
+    around = 2 * (REACH // (4 * view.ring.part)) + 1
+    every, those = (ndimage.uniform_filter(1.0 * v, around) for v in (told, fits))
+    return wood & (those > 0.9 * every)[_nearest(told)]  # it goes on where they tell nothing
+
+
 def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.ndarray], frame: int) -> np.ndarray:
-    """How far away the ground is and what is built beside things that are closer, and how much that counts. A
-    trunk beside them is too narrow for that: the others may well agree on what is behind it."""
+    """How far away the ground is, or what is built, or a wood beside things that are closer, how much that counts,
+    and whether it is a wood. In one frame all of a wood may be too close: then it counts everywhere."""
     from scipy import ndimage
 
     view = looks[frame]
     far, kinds = _stands(looks, clear, _others(frame, clear), view.ring, view.far.shape)
-    known = np.isfinite(far)
-    some = known & (kinds != TREE) & np.isin(view.what, (GROUND, BUILT))
+    known, wood = np.isfinite(far), _woods(view, far)
+    some = known & (wood | (kinds != TREE) & np.isin(view.what, (GROUND, BUILT)))
     if not some.any():
-        return np.zeros((2, *far.shape), np.float16)
+        return np.zeros((3, *far.shape), np.float16)
     far = _going_on(far, kinds, view.far, view.what, clear[frame])
     reach, share = REACH / view.ring.part, np.zeros(far.shape, np.float32)
     things = np.where(np.isin(view.what, THINGS), view.far, np.inf)
@@ -930,9 +967,16 @@ def _beside(looks: Mapping[int, Look] | Sequence[Look], clear: Mapping[int, np.n
         away = ndimage.distance_transform_edt(~np.isfinite(things))
         share = np.where(zone, ((reach - away) / (reach / 4)).clip(0, 1), 0)
         share *= (ndimage.distance_transform_edt(np.pad(known, 1, mode="edge"))[1:-1, 1:-1] / 4).clip(0, 1)
+    off = far - view.far
+    if (low := ndimage.binary_opening(wood & (off > 0.25) & (off < 1.1), np.ones((1, round(1.5 * reach))))).any():
+        pieces, _ = ndimage.label(wood, np.ones((3, 3)))
+        low = np.isin(pieces, np.unique(pieces[low]))
+        rest = (view.what == TREE) & ~low
+        inner = ndimage.distance_transform_edt(~rest) / reach if rest.any() else np.ones(far.shape)
+        share = np.where(low, np.maximum(share, inner.clip(0, 1)), share)
     at = _nearest(some)  # up to the outlines of everything else
     share = np.where(some | ~known, share, share[at])
-    return np.stack([far[at], share]).astype(np.float16)
+    return np.stack([far[at], share, wood[_nearest(view.what == TREE)]]).astype(np.float16)
 
 
 def seen(ring: Ring | Stand, place: np.ndarray, up: float = 0, top: float = FILMED) -> tuple[np.ndarray, ...]:
@@ -993,6 +1037,9 @@ def _rims(view: Look, up: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     near, things = np.exp(-view.far), np.isin(view.what, THINGS)
     closest = ndimage.maximum_filter(np.where(things, near, 0), 2 * RIM + 1)
     beside, under = up * FOCAL * (closest - near) > 2, np.zeros_like(things)
+    # Two things that touch stay together, but for a parked car: other frames show what is hidden of that.
+    touch = beside & things & ~np.isin(view.thing, [*view.still]) & (closest < np.exp(TOUCH) * near)
+    beside &= ~touch
     for k in range(1, RIM + 1):
         under[k:] |= things[:-k]
     if things.any():  # around a vehicle wider, as its outline leaves out some of its roof
@@ -1005,7 +1052,7 @@ def _rims(view: Look, up: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         under |= y < np.arange(len(near))[:, None]
     known = view.known & ~(beside & ~(under & (view.what == GROUND)))  # below a thing it is its shadow
     furthest = ndimage.minimum_filter(near, 5)
-    rim = things & (up * FOCAL * (near - furthest) > 2)
+    rim = touch | (things & (up * FOCAL * (near - furthest) > 2))
     y, x = _nearest(~rim & things, 4)
     rim &= np.abs(view.far[y, x] - view.far) < 0.1
     rows, columns = np.indices(near.shape, np.float32)
@@ -1028,6 +1075,7 @@ def raised(view: Look, up: float = LIFT, top: float = ABOVE) -> tuple[np.ndarray
     joined = (same & (thing[1:] > 0)) | (same & (np.abs(step) < 0.25)) | (np.abs(step) < 0.02)
     joined &= (thing[1:] > 0) | (row[1:] - row[:-1] < 4 * ring.part)  # else something is hidden between them
     joined |= (thing[:-1] > 0) & (thing[1:] == 0) & (view.what[1:] == GROUND) & (np.abs(step) < 0.35)
+    joined |= (thing[:-1] > 0) & ~np.isin(thing[:-1], [*view.still]) & (thing[1:] > 0) & (np.abs(step) < TOUCH)
     joined &= view.known[1:] & view.known[:-1] & (row[1:] > row[:-1])
     used = known[1:] & known[:-1]  # the rest is not shown, but it hides what is behind it all the same
     for i in range(len(far) - 1):
@@ -1182,7 +1230,7 @@ FURTHER = (2.5, 5.0, 8.0, 11.0, 15.0)  # metres along the road where it looks th
 SEAM = 16  # pixels over which what the frame shows goes over into what others show
 OFTEN = 7  # so many frames say what a place usually looks like
 BLOCK = 12  # cells of a small picture on a side, over which the light of the ground is one
-SLOPES = (0.004, 0.01, 0.01, 0.01)  # by which the bounds of light and of colour may change from cell to cell
+SLOPES = (0.0016, 0.004, 0.004, 0.004)  # by which the bounds of light and of colour may change from cell to cell
 STEP = 0.15  # so much closer, in the logarithm of the distance, is something else in front
 REACH = 64  # pixels beside something closer in which the network's distances run into it
 AROUND = (2, 4, 6, 9, 13, 18, 24, 32)  # so many frames before and after tell what stands behind somebody

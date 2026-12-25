@@ -75,16 +75,16 @@ class Lane(Road):
 class Palms(Lane):
     """The same at night, with a dark trunk that leans before the wall, which is lit."""
 
-    def __init__(self, foot: float, lean: float):
+    def __init__(self, foot: float, lean: float, thick: float = 0.25):
         super().__init__()
-        self.foot, self.lean = foot, lean
+        self.foot, self.lean, self.thick = foot, lean, thick
 
     def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
         away, colour, what = super().cast(eye, rays, frame, *how, **more)
         with np.errstate(divide="ignore", invalid="ignore"):
             to = np.where(rays[:, 0] > 0, (17 - eye[0]) / rays[:, 0], np.inf)
             _, y, z = (eye + rays * to[:, None]).T
-            trunk = (to < away) & (np.abs(y - self.foot - self.lean * z) < 0.25) & (z < 7)
+            trunk = (to < away) & (np.abs(y - self.foot - self.lean * z) < self.thick) & (z < 7)
         colour[what == SKY], colour[trunk] = (20, 25, 35), (30, 28, 15)
         return np.where(trunk, to, away), colour, np.where(trunk, PALM, what)
 
@@ -102,6 +102,14 @@ class Shade(Lane):
             crown = (to < away) & (np.abs(y + 3) < 2.5) & (z > 2.6 + 0.25 * np.sin(5 * y)) & (z < 9)
         colour[crown & ~(np.sin(9 * y) * np.sin(9 * z) > 0.8)] = 25, 35, 20  # the sky shines through it
         return np.where(crown, to, away), colour, np.where(crown, PALM, what)
+
+
+class Wood(Lane):
+    """With a wood instead of the wall."""
+
+    def cast(self, *how, **more):
+        away, colour, what = super().cast(*how, **more)
+        return away, colour, np.where(what == WALL, PALM, what)
 
 
 class Frames:
@@ -269,15 +277,51 @@ def test_behind_somebody_under_a_tree_is_what_is_seen_beside_them(small):
     assert np.exp(one.far[around]).min() > 35
 
 
-def test_the_wall_beside_somebody_does_not_bend_towards_them(small):
+def test_a_thick_trunk_beside_somebody_is_no_wood(small):
+    """The other frames see the wall behind it, which is as wide as a wood may be, but its foot is close."""
+    lane = Palms(-4.5, 0, 1.2)
+    given = filmed(lane, Frames(lane))
+    steady, _ = lift.steadied(given)
+    for frame in (6, 9, 12):
+        view = lift.look(given, frame, steady)
+        trunk = view.what == lift.TREE
+        assert trunk.any(1).sum() > 60 and trunk.sum(1).max() > 24
+        assert np.exp(view.far[trunk]).max() < 25, frame
+
+
+def test_a_wood_that_is_too_close_in_one_frame_stands_where_the_others_have_it(small):
+    """And where the ground below it ends, or the far bank of a river would jump up and down."""
+    lane, seems = Wood(), cycle(10 * (1,) + (0.5,) + 2 * (1,))
+    given = filmed(lane, Frames(lane), lambda away, what: np.where(what == PALM, away * next(seems), away))
+    steady, _ = lift.steadied(given)
+    view = lift.look(given, 10, steady)
+    away, _, what = lane.cast(lane.camera_pose(10)[:3, 3], view.ring.rays.reshape(-1, 3), 10)
+    wood = inner((what == PALM).reshape(view.far.shape)) & view.known & (view.what == lift.TREE)
+    assert wood.sum() > 2000
+    assert np.quantile(np.abs(view.far - np.log(away).reshape(view.far.shape))[wood], 0.95) < 0.15
+
+
+def test_a_single_place_that_others_see_closer_does_not_count(small):
+    """Along the edge of a hedge the frames do not agree on where it ends, and it would fall apart into dots."""
+    ring = lift.Ring(Lane(), 10, 4)
+    far, what = np.full(ring.x.shape, np.log(45), np.float32), np.full(ring.x.shape, lift.BUILT, np.uint8)
+    hedge = far.copy()
+    hedge[40:52, 40:52] = hedge[20, 60] = np.log(12)
+    looks = [SimpleNamespace(ring=ring, far=v, what=what) for v in (hedge, far) * 4]
+    told, _ = lift._stands(looks, [np.ones(far.shape, bool)] * 8, range(8), ring, far.shape)
+    assert np.allclose(np.exp(told[41:51, 41:51]), 12, atol=0.1)
+    assert np.allclose(np.exp(told[16:25, 56:65]), 45, atol=0.1)
+
+
+@pytest.mark.parametrize(("lane", "wall"), [(Lane(), WALL), (Wood(), PALM)])
+def test_the_wall_beside_somebody_does_not_bend_towards_them(small, lane, wall):
     """The network lets its distance run into theirs, but other frames see that place when nobody is near it."""
     from scipy import ndimage
 
     def runs(away, what):
-        share = np.where(what == WALL, 1 - ndimage.distance_transform_edt(what != WALKER) / 12, 0).clip(0, 1)
+        share = np.where(what == wall, 1 - ndimage.distance_transform_edt(what != WALKER) / 12, 0).clip(0, 1)
         return away ** (1 - share) * away[what == WALKER].mean() ** share
 
-    lane = Lane()
     given = filmed(lane, Frames(lane), runs)
     steady, looks = lift.steadied(given)
     view = lift.look(given, 10, steady)
@@ -286,9 +330,9 @@ def test_the_wall_beside_somebody_does_not_bend_towards_them(small):
 
     def beside(what, px):  # where they were not yet
         right = np.arange(lift.WIDE) > np.nonzero(what == WALKER)[1].max()
-        return (what == WALL) & right & (ndimage.distance_transform_edt(what != WALKER) < px)
+        return (what == wall) & right & (ndimage.distance_transform_edt(what != WALKER) < px)
 
-    place = beside(what, 10) & view.known & (view.what == lift.BUILT)
+    place = beside(what, 10) & view.known & (view.what == lift.GROUPS[wall])
     assert place.sum() > 150 and np.quantile(np.abs(view.far - np.log(away))[place], 0.95) < 0.1
     one = lift.above(lift.Memory(given, looks), view, 10)
     seen, what = truth(lane, one)
@@ -414,6 +458,28 @@ def test_what_lies_behind_a_kerb_is_a_gap_and_not_the_kerb_drawn_longer(monkeypa
     away = np.exp(close[:, 1000])
     sure = np.isfinite(away) & (np.abs(np.arange(lift.HIGH) - edge) > 2)
     np.testing.assert_allclose(away[around][sure[around]], true[around][sure[around]], rtol=0.01)
+
+
+@pytest.mark.parametrize(("away", "still", "rows"), [(5.3, set(), 0), (5.3, {1}, 16), (8, set(), 56)])
+def test_no_crack_opens_between_two_things_that_touch(monkeypatch, away, still, rows):
+    """One is seen above the other, 4.8 m away. What is hidden of a parked car other frames show, and nobody
+    knows how somebody further behind goes on."""
+    for name, value in FULL.items():
+        monkeypatch.setattr(lift, name, value)
+    ring = lift.Ring(Lane(), 0)
+    thing = np.zeros((len(ring.slope), len(ring.around)), int)
+    thing[500:700, 800:1200], thing[700:900, 800:1200] = 1, 2
+    far = np.log(np.select([thing == 1, thing == 2], [away, 4.8], 40.0))
+    what = np.where(thing > 0, lift.PERSON, lift.BUILT)
+    more = {"colour": None, "airy": thing < 0, "beyond": None, "about": {}, "still": still}
+    row, _, close = lift.raised(lift.Look(ring=ring, far=far, what=what, thing=thing, known=thing > -1, **more))
+    first, last = (
+        round((lift.ABOVE - ring.slope[r] + lift.LIFT / m) * lift.FOCAL) for r, m in ((500, away), (899, 4.8))
+    )
+    inside = np.isfinite(row)[first + 1 : last - 1, 810:1190] & (
+        close[first + 1 : last - 1, 810:1190] < np.log(20)
+    )
+    assert np.abs((~inside).sum(0) - rows).max() <= 1
 
 
 def in_fog(away: np.ndarray) -> np.ndarray:
