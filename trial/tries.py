@@ -7,9 +7,6 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).parent))
-import noted  # noqa: E402
-
 from worldgauge import cosmos, detect, lidar, lift
 from worldgauge.scene import FRAMES
 
@@ -38,13 +35,14 @@ painter = lift.Painter(Path(weights))
 
 
 def draw(f):
-    return noted.above(memory, lift.look(given, f, steady), f, out)
+    return lift.above(memory, lift.look(given, f, steady), f, True)
 
 
 for one in lift._each(draw, wanted, parts):
     f = one.frame
     done = lift.finished(one, (), painter)
     Image.fromarray(done.picture).save(out / f"{f:03}.jpg", quality=93, subsampling=0)
+    Image.fromarray(one.picture).save(out / f"{f:03}-given.jpg", quality=95, subsampling=0)
     Image.fromarray(one.mine).save(out / f"{f:03}-mine.jpg", quality=95, subsampling=0)
     masks = (one.sure * 100).astype(np.uint8), 255 * one.front.astype(np.uint8), 255 * one.own.astype(np.uint8)
     Image.fromarray(np.stack(masks, -1)).save(out / f"{f:03}-masks.png")

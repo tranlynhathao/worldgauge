@@ -231,7 +231,7 @@ class Given:
         others = (low < 0.5 * size) & (thing > 0.5 * size) & (np.arange(256) > 0)
         rows, edge = np.arange(len(whose))[:, None], np.where(below.any(0), below.argmax(0), len(whose))
         above_ = whose[(edge - 4).clip(0), np.arange(whose.shape[1])]
-        theirs = others[whose] & (whose == above_) & (rows < edge + 20)
+        theirs = others[whose] & (whose == above_) & (rows < edge + 30)
         return self.bonnet & ~theirs.repeat(2, 0).repeat(2, 1)
 
     def far(self, frame: int) -> np.ndarray:
@@ -841,24 +841,26 @@ class Memory:
     looks: Sequence[Look]
     frames: Sequence[int] = range(FRAMES)  # those that may be used
     sure: list[np.ndarray] = field(init=False)  # for every frame: 2 x rows x columns
+    small: dict[int, np.ndarray] = field(init=False)  # and the frame itself, half as wide as it was filmed
     lights: dict[int, np.ndarray] = field(init=False)  # and the lights that are mirrored in the road
 
     def __post_init__(self) -> None:
         self.sure = [self._sure(v) for v in self.looks]
+        self.small = {f: self._small(f) for f in self.frames}
         some = self.frames[:: max(1, len(self.frames) // 10)]
-        dry = not mirrors((self.looks[f].ring, self._small(f)) for f in some)
+        dry = not mirrors((self.looks[f].ring, self.small[f]) for f in some)
         self.lights = {f: self._lights(f, dry) for f in self.frames}
 
     def _small(self, frame: int) -> np.ndarray:
         picture = self.given.picture(frame)
         size = picture.shape[1] * 2 // WIDTH
-        return picture.reshape(HEIGHT // 2, size, WIDTH // 2, size, 3).mean((1, 3))
+        return picture.reshape(HEIGHT // 2, size, WIDTH // 2, size, 3).mean((1, 3)).round().astype(np.uint8)
 
     def _lights(self, frame: int, dry: bool) -> np.ndarray:
         view = self.looks[frame]
         if dry:
             return np.zeros((*view.what.shape, 3), np.int8)
-        return _lights(view, self._small(frame)).round().clip(-127, 127).astype(np.int8)
+        return _lights(view, self.small[frame]).round().clip(-127, 127).astype(np.int8)
 
     @staticmethod
     def _sure(view: Look) -> np.ndarray:
@@ -934,6 +936,8 @@ def _lights(view: Look, picture: np.ndarray) -> np.ndarray:
 
 AGO = (*range(1, 11), 12, 14, 16, 18, 21, 24, 28, 32, 37, 43, 50, 58, 67, 77, 88, 100, 113)
 FURTHER = (2.5, 5.0, 8.0, 11.0, 15.0)  # metres along the road where it looks the same
+SEAM = 16  # pixels over which what the frame shows goes over into what others show
+OFTEN = 7  # so many frames say what a place usually looks like
 
 
 @dataclass
@@ -1027,56 +1031,121 @@ def _spots(
     return out
 
 
-def _gathered(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: tuple, metres: float = 0):
+def _log(colour: np.ndarray) -> np.ndarray:
+    """Colours in the logarithm, where a light that is twice as strong adds the same to all of them."""
+    return np.log(np.maximum(colour, 0) + 8, dtype=np.float32)
+
+
+def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np.ndarray:
+    """What to add to another frame's logarithms so that it goes on from what is known, for every cell. `off` is
+    the difference where both show the same. It changes slowly, on the ground and on what stands each for itself:
+    what differs in its hue, or from all that is around it, is not the same thing in both."""
+    from scipy import ndimage
+
+    out = np.zeros_like(off)
+    hue = np.abs(off - off.mean(-1, keepdims=True)).max(-1)
+    sure = sure / (1 + (hue / 0.25) ** 2)
+    for lies in (True, False):
+        mine = cells.lies == lies
+        some = mine & (sure > 0.05)
+        if some.sum() < 30:
+            continue
+        y, x, near = cells.y[mine], cells.x[mine], np.median(off[some], 0)
+        for width in (0.8, 0.4, 0.2):
+            weight = sure[mine] / (1 + (np.abs(off[mine] - near).max(-1) / width) ** 2)
+            small = np.zeros((*shape, 4), np.float32)
+            small[y, x] = np.concatenate([off[mine] * weight[:, None], weight[:, None]], 1)
+            small = ndimage.gaussian_filter(small, (5, 5, 0))
+            count = np.where(small[..., 3:] > 0.004, small[..., 3:], 0)
+            known = count > 0
+            near = spread(small[..., :3] / np.maximum(count, 1e-6) * known, known.astype(np.float32))[y, x]
+        out[mine] = near
+    return out.clip(-1.8, 1.2)
+
+
+def _gathered(
+    memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: tuple, known: tuple, metres: float = 0
+):
     """The colours that other frames show at the places of some pixels, the closest in time in front, and how
-    surely they do. With `metres` the road is looked at so far on instead."""
-    given = memory.given
-    left, much = np.ones(len(cells.y), np.float32), np.zeros(len(pixels.y), np.float32)
-    total, small = np.zeros((len(pixels.y), 3), np.float32), np.zeros(shape, np.float32)
+    surely they do. Each is made lighter or darker to go on from what is `known` already: for every cell the
+    logarithms and how surely, first of the frame itself. What passes, like a shadow, does not count where most
+    frames show the place without it. With `metres` the road is looked at so far on instead."""
+    given, (light, sure) = memory.given, (v.copy() for v in known)
     order = [f for k in AGO for f in (frame - k, frame + k) if f in memory.frames]
     spot, exact = cells.place, pixels.place
     if metres:
         spot, exact = given.further(spot, metres), given.further(exact, metres)
+
+    def seen_by(f: int, picture: np.ndarray, spots: _Spots, place: np.ndarray) -> np.ndarray:
+        at, size = memory.at(f, place), picture.shape[1] / WIDTH
+        colour = _sample(picture, at[:, 0] * size, at[:, 1] * size).astype(np.float32)
+        x, y, _ = seen(memory.looks[f].ring, place)
+        mirrored = _sample(memory.lights[f].astype(np.float32), x, y) * spots.lies[:, None]
+        return np.nan_to_num(colour - mirrored)
+
+    # First in small: every frame with its light changed, until every place was seen a few times.
+    found, times, often = [], np.zeros(len(cells.y), np.float32), 1 if metres else OFTEN
     for f in ([frame] if metres else []) + order:
-        open_ = np.flatnonzero((left > 0.02) & (cells.lies | (not metres)))
-        if not len(open_):
+        if not (times < often).any() or len(found) == 5 * OFTEN:
             break
-        take = left[open_] * memory.shows(f, spot[open_], ~cells.lies[open_])
+        shows = memory.shows(f, spot, ~cells.lies) * (cells.lies | (not metres))
+        some = np.flatnonzero(shows > 0)
+        if not len(some) or (shows * (times < often)).max() < 0.02:
+            continue
+        theirs = _log(seen_by(f, memory.small[f], cells.of(some), spot[some]))
+        more = _light(light[some] - theirs, sure[some] * shows[some], cells.of(some), shape)
+        now = shows[some, None] * (1 - sure[some, None])
+        light[some] += now * (theirs + more - light[some]) / np.maximum(sure[some, None] + now, 1e-6)
+        sure[some] += now[:, 0]
+        times += shows
+        found.append((f, some, shows[some], theirs + more, more))
+    if not found:
+        return np.zeros((len(pixels.y), 3), np.float32), np.zeros(len(pixels.y), np.float32), (light, sure)
+    usual = np.full((len(cells.y), 3), np.nan, np.float32)
+    if len(found) > 2 and not metres:
+        all_ = np.full((len(found), len(cells.y), 3), np.nan, np.float32)
+        for one, (_, some, shows, theirs, _) in zip(all_, found, strict=True):
+            one[some] = np.where(shows[:, None] > 0.5, theirs, np.nan)
+        often = np.isfinite(all_[..., 0]).sum(0) > 2
+        usual[often] = np.nanmedian(all_[:, often], 0)
+
+    # Then the frames themselves, in the same order.
+    left, much = np.ones(len(cells.y), np.float32), np.zeros(len(pixels.y), np.float32)
+    total, small = np.zeros((len(pixels.y), 3), np.float32), np.zeros((*shape, 5), np.float32)
+    for f, some, shows, theirs, more in found:
+        off = np.abs(theirs - usual[some]).max(-1)
+        take = left[some] * shows * np.where(np.isfinite(off), 1 / (1 + (np.nan_to_num(off) / 0.12) ** 4), 1)
         if take.max() < 0.02:
             continue
+        left[some] -= take
         small[:] = 0
-        small[cells.y[open_], cells.x[open_]] = take
-        left[open_] -= take
-        weight = _finer(small, pixels)
-        some = np.flatnonzero(weight > 0.004)
-        picture, at = given.picture(f), memory.at(f, exact[some])
-        size = picture.shape[1] / WIDTH
-        colour = _sample(picture, at[:, 0] * size, at[:, 1] * size).astype(np.float32)
-        x, y, _ = seen(memory.looks[f].ring, exact[some])
-        colour -= _sample(memory.lights[f].astype(np.float32), x, y) * pixels.lies[some, None]
-        total[some] += weight[some, None] * np.nan_to_num(colour)
-        much[some] += weight[some]
-    return total / np.maximum(much, 1e-6)[:, None], much.clip(0, 1)
+        small[cells.y[some], cells.x[some]] = np.concatenate([more, take[:, None], np.ones((len(some), 1))], 1)
+        weight = _finer(small[..., 3], pixels)
+        few = pixels.of(fine := np.flatnonzero(weight > 0.004))
+        more = _finer(small[..., :3], few) / np.maximum(_finer(small[..., 4], few), 1e-3)[:, None]
+        colour = np.exp(_log(seen_by(f, given.picture(f), few, exact[fine])) + more) - 8
+        total[fine] += weight[fine, None] * colour
+        much[fine] += weight[fine]
+    # What all frames show with something in front keeps the little it got.
+    enough = np.zeros(shape, np.float32)
+    enough[cells.y, cells.x] = np.minimum(1, times)
+    colour = total / np.maximum(much, 1e-6)[:, None]
+    return colour, np.where(much > 0.05, _finer(enough, pixels), much).clip(0, 1), (light, sure)
 
 
-def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: tuple, own, tells):
+def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: tuple, known: tuple):
     """The road that no frame ever shows, as it is further along the way of the car. What most of several places
     show counts, so that a line goes on, and a crossing is not seen twice."""
-    from scipy import ndimage
-
-    cell, all_ = pixels.y // COARSE * shape[1] + pixels.x // COARSE, []
+    all_ = []
     for metres in FURTHER:
-        colour, much = _gathered(memory, frame, cells, pixels, shape, metres)
-        colour = _matched(colour, much, own, tells, pixels, shape)
-        count = np.bincount(cell, much, np.prod(shape)).reshape(shape)
-        light = np.bincount(cell, much * np.log(colour.mean(1) + 8), np.prod(shape)).reshape(shape)
-        light, count = (ndimage.gaussian_filter(v, 1.5) for v in (light, count))
-        all_.append((colour, much, np.where(count > 0.5, light / np.maximum(count, 1e-6), np.nan)))
+        colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, known, metres)
+        small = np.full(shape, np.nan)
+        small[cells.y, cells.x] = np.where(sure > 0.5, light.mean(1), np.nan)
+        all_.append((colour, much, small))
     light = np.stack([v for *_, v in all_])
-    known = np.isfinite(light).any(0)
-    middle = np.zeros(shape)
-    middle[known] = np.nanmedian(light[:, known], 0)
-    total, most, best = np.zeros((len(cell), 3), np.float32), *np.zeros((2, len(cell)), np.float32)
+    some, middle = np.isfinite(light).any(0), np.zeros(shape)
+    middle[some] = np.nanmedian(light[:, some], 0)
+    total, most, best = np.zeros((len(pixels.y), 3), np.float32), *np.zeros((2, len(pixels.y)), np.float32)
     for (colour, much, _), one in zip(all_, light, strict=True):
         close = np.exp(-((np.nan_to_num(one - middle, nan=9) / 0.1) ** 2)).astype(np.float32)
         weight = much * (_finer(close, pixels) + 1e-3)
@@ -1103,60 +1172,6 @@ def _mirrored(memory: Memory, frame: int, gap: np.ndarray) -> np.ndarray:
     rows = np.arange(high)[:, None]
     fades = np.exp(-(rows - edge).clip(0) * COARSE / FOCAL / FADES) * (rows >= edge - 6) * middle[-1]
     return (line[None] * fades[..., None]).reshape(high, wide, 3)
-
-
-def _matched(
-    colour: np.ndarray, much: np.ndarray, own: np.ndarray, tells: np.ndarray, pixels: _Spots, shape: tuple
-):
-    """The colours from other frames, made lighter or darker so that they go on from what the frame itself shows
-    beside them (`own`, where `tells`): the ground and what stands on it each for themselves. Where others show the
-    same places they are compared there, and else on both sides of the seam. Exposure goes on all the way, but a
-    glare fades."""
-    from scipy import ndimage
-
-    out, cell = colour.copy(), pixels.y // COARSE * shape[1] + pixels.x // COARSE
-
-    def mean(values: np.ndarray, some: np.ndarray, reach: float) -> tuple[np.ndarray, np.ndarray]:
-        """In small pictures: the mean of some pixels and of those around, and how many cells that makes."""
-        sums = [np.bincount(cell[some], v, np.prod(shape)).reshape(shape) for v in (*values[some].T, None)]
-        *sums, count = (ndimage.gaussian_filter(v, reach) / COARSE**2 for v in sums)
-        return np.stack(sums, -1) / np.maximum(count, 1e-6)[..., None], count
-
-    for lies in (True, False):
-        mine = pixels.lies == lies
-        same = np.flatnonzero(mine & tells & (much > 0.7))
-        ours, others = np.flatnonzero(mine & tells), np.flatnonzero(mine & ~tells & (much > 0.7))
-        if len(same) < 50 and min(len(ours), len(others)) < 50:
-            continue
-        light = lambda v: np.log(np.maximum(v, 0) + 8)  # noqa: E731
-        off, sure = mean(light(own) - light(colour), same, 2)
-        (here, near), (there, far) = mean(own, ours, 4), mean(colour, others, 4)
-        rest = np.minimum(1, 6 * np.minimum(near, far)) * (1 - np.minimum(1, 4 * sure)) * 0.5
-        sure = np.minimum(1, 2 * sure)
-        off = (off * sure[..., None] + (light(here) - light(there)) * rest[..., None]) / np.maximum(
-            sure + rest, 1e-6
-        )[..., None]
-        sure = sure + rest
-        if not (sure > 0.1).any():
-            continue
-        # What changes its hue is something else on either side, like a kerb and the road.
-        hue = np.abs(off - off.mean(-1, keepdims=True)).max(-1)
-        usual = np.median(off[sure > 0.1], 0)
-        sure = sure / (1 + (hue / 0.15) ** 2) / (1 + (np.abs(off - usual).max(-1) / 0.7) ** 2)
-        sure[sure < 0.02] = 0
-        more = spread(off.clip(-0.6, 0.6) * sure[..., None], sure[..., None])
-        at = np.flatnonzero(mine)
-        spots = pixels.of(at)
-        out[at] = np.exp(light(out[at]) + _finer(more, spots)) - 8
-        # And what is left of a glare right at the seam.
-        if not len(same):
-            continue
-        glare, sure = mean(own - out, same, 2)
-        sure = np.minimum(1, 2 * sure)
-        glare = spread(glare.clip(-10, 110) * sure[..., None], sure[..., None])
-        fades = np.exp(-ndimage.distance_transform_edt(sure < 0.2) * COARSE / 90)
-        out[at] += _finer(glare * fades[..., None], spots)
-    return out.clip(0, 255)
 
 
 class Painter:
@@ -1258,31 +1273,39 @@ def above(
     behind, lies = _behind(memory, view, row, column, close, up, top)
     shape = behind.shape
 
-    # The gaps, and a band around them that the frame shows itself: there the colours are compared.
+    # The gaps, and what the frame shows itself around them: there the colours are compared.
     gap = ~known | (front if whole else False)
     beside = ndimage.distance_transform_edt(~gap)
-    band = ~gap & ~front & (beside < 5 * COARSE)
-    need = ndimage.binary_dilation(gap.reshape(shape[0], COARSE, shape[1], COARSE).any((1, 3)), iterations=6)
+    band = ~gap & ~front & (beside < SEAM)
+    need = ndimage.binary_dilation(gap.reshape(shape[0], COARSE, shape[1], COARSE).any((1, 3)), iterations=10)
     cells = _spots(view.ring, need, behind, lies, up, top, COARSE)
     pixels = _spots(view.ring, gap | band, behind, lies, up, top)
-    mine, tells = own[pixels.y, pixels.x], band[pixels.y, pixels.x]
-    colour, much = _gathered(memory, frame, cells, pixels, shape)
-    shine = _finer(_mirrored(memory, frame, gap), pixels) * pixels.lies[:, None]
-    mine = mine - shine
-    colour = _matched(colour, much, mine, tells, pixels, shape)
+    shine = _mirrored(memory, frame, gap)
+    clear = (~gap & ~front & (beside > 2)).astype(np.float32)[..., None]
+    sums, count = (
+        v.reshape(shape[0], COARSE, shape[1], COARSE, -1).sum((1, 3))[cells.y, cells.x]
+        for v in (own * clear, clear)
+    )
+    here = _log(sums / np.maximum(count, 1) - shine[cells.y, cells.x] * cells.lies[:, None])
+    so_far = here, count[:, 0] / COARSE**2
+    colour, much, so_far = _gathered(memory, frame, cells, pixels, shape, so_far)
+    tells = band[pixels.y, pixels.x]
     hidden = (much < 0.95) & pixels.lies & ~tells
     if hidden.sum() > 200:  # the road that no frame ever shows
-        top_, some = pixels.y[hidden].min() - 10 * COARSE, pixels.lies
-        some = np.flatnonzero(some & (pixels.y > top_))
-        few = cells.of(cells.lies & (cells.y * COARSE > top_ - 4 * COARSE))
-        again, sure = _further(memory, frame, few, pixels.of(some), shape, mine[some], tells[some])
+        first = pixels.y[hidden].min()
+        some = np.flatnonzero(pixels.lies & (pixels.y >= first))
+        few = cells.lies & (cells.y * COARSE > first - 12 * COARSE)
+        so_far = tuple(v[few] for v in so_far)
+        again, sure = _further(memory, frame, cells.of(few), pixels.of(some), shape, so_far)
         colour[some], much[some] = _over(colour[some], much[some], again, sure)
 
     # At the seam the one goes over into the other.
-    share = np.where(tells, (beside[pixels.y, pixels.x] / COARSE).clip(0, 1), 0)
+    share = np.where(tells, (beside[pixels.y, pixels.x] / SEAM).clip(0, 1), 0)
     share = np.where(tells, np.maximum(share, 1 - much), 0)[:, None]
+    shine = _finer(shine, pixels) * pixels.lies[:, None]
+    mine = own[pixels.y, pixels.x]
     out, sure = own.copy(), np.where(gap, 0, 1).astype(np.float32)
-    out[pixels.y, pixels.x] = mine * share + colour * (1 - share) + shine
+    out[pixels.y, pixels.x] = mine * share + (colour + shine) * (1 - share)
     sure[pixels.y, pixels.x] = np.where(tells, 1, much)
     far = np.where(known, close, 0).astype(np.float32)
     y, x = np.nonzero(~known)
