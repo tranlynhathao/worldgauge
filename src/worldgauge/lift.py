@@ -3,9 +3,8 @@
 A street in 3D can be looked at from anywhere, but it is never as sharp as the video it was made from. So the
 camera that follows the car stands `LIFT` metres above the one that filmed, at the same moment, and every pixel of
 the frame is moved to where it is seen from up there. For that one has to know how far away everything is.
-`rebuild/away.py` says so for every frame, up to a factor that the road tells, because the LiDAR of the real drive
-measured where that lies. `rebuild/names.py` says what is one thing, as a car, a person or a post has to move as a
-whole.
+`deep.py` says so for every frame, up to a factor that the road tells, because the LiDAR of the real drive measured
+where that lies. It also says what is one thing, as a car, a person or a post has to move as a whole.
 
 The pictures are upright cylinders around the camera: every column is a way to look, every row a slope. Going up
 then moves everything along its column, by `LIFT` over its distance, and nothing is bent sideways. What the frame
@@ -222,6 +221,41 @@ class Given:
         return cls(
             scene, earth, pictures, *joined("names", "names", "owners"), *joined("away", "away"), bonnet(lower)
         )
+
+    def __post_init__(self) -> None:
+        roads = {frame: road for frame in range(len(self.names)) if (road := self._driven(frame)).any()}
+        self.names = self.names.copy() if roads else self.names
+        for frame, road in roads.items():
+            self.names[frame][road] = 0
+
+    def _driven(self, frame: int) -> np.ndarray:
+        """The road where it was taken for something that stands, like a bridge: the car drives over it. Whatever
+        hangs together with what is on its way, and is no closer than the ground, belongs to it."""
+        from scipy import ndimage
+
+        pose, names = self.scene.camera_pose(frame), self.names[frame]
+        place, ahead, long = self._way
+        on = long - long[np.linalg.norm(place - pose[:2, 3], axis=1).argmin()]
+        some = (on > 4) & (on < 15)
+        spot = np.concatenate([place[some] + k * np.c_[-ahead[some, 1], ahead[some, 0]] for k in (-0.7, 0, 0.7)])
+        spot = (np.c_[spot, self.earth.level(spot)] - pose[:3, 3]) @ pose[:3, :3]
+        x, y = (self.scene.camera.project(spot[spot[:, 2] > 1]) // 2).astype(int).T
+        inside = (x >= 0) & (x < names.shape[1]) & (y >= 0) & (y < names.shape[0])
+        stands = np.isin(GROUPS[names], (SKY, TREE, BUILT))
+        x, y = x[inside], y[inside]
+        wrong = stands[y, x] & ~self.bonnet[1::2, ::2][y, x]
+        x, y = x[wrong], y[wrong]
+        out = np.zeros(names.shape, bool)
+        if len(x) < 5:
+            return out
+        parts, _ = ndimage.label(stands)
+        out = np.isin(parts, parts[y, x])
+        rows, columns = np.nonzero(out)
+        rays = self.scene.camera.rays(np.c_[columns, rows] * 2 + 1.0) @ pose[:3, :3].T
+        off, size = np.full(names.shape, -np.inf, np.float32), self.away.shape[1] / HEIGHT
+        off[out] = _sample(self.far(frame), (columns * 2 + 1) * size, (rows * 2 + 1) * size)
+        off[out] -= np.log(self.earth.meets(pose[:3, 3], rays))
+        return out & (off > np.median(off[y, x]) - 0.45)
 
     def own(self, frame: int) -> np.ndarray:
         """The pixels that show the car that films. A car or a person that is seen right above its bonnet reaches
@@ -797,6 +831,7 @@ def raised(view: Look, up: float = LIFT, top: float = ABOVE) -> tuple[np.ndarray
     step = np.diff(far, axis=0)
     same = thing[1:] == thing[:-1]
     joined = (same & (thing[1:] > 0)) | (same & (np.abs(step) < 0.25)) | (np.abs(step) < 0.02)
+    joined &= (thing[1:] > 0) | (row[1:] - row[:-1] < 4 * ring.part)  # else something is hidden between them
     joined |= (thing[:-1] > 0) & (thing[1:] == 0) & (view.what[1:] == GROUND) & (np.abs(step) < 0.35)
     joined &= known[1:] & known[:-1] & (row[1:] > row[:-1])
     for i in range(len(far) - 1):
