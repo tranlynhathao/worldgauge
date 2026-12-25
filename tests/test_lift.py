@@ -179,6 +179,35 @@ class Child(Lane):
         return [car, walker]
 
 
+class Statue(Lane):
+    """The one on the right stands still, and in the last frames the networks take them for what is behind."""
+
+    def objects(self, frame: int) -> list[Object]:
+        return super().objects(0)
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
+        away, colour, what = super().cast(eye, rays, frame, *how, **more)
+        if frame > 9 and not more:
+            away, _, what = super().cast(eye, rays, frame, *how, without=["walker"])
+        return away, colour, what
+
+
+class Oncoming(Lane):
+    """The car on the left comes towards the camera, and its shadow comes along."""
+
+    def objects(self, frame: int) -> list[Object]:
+        car, walker = super().objects(frame)
+        car.pose[:2, 3] = 19 - 0.75 * frame, 2.5
+        return [lift.replace(car, moving=True), walker]
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
+        away, colour, what = super().cast(eye, rays, frame, *how, **more)
+        road, car = what == ROAD, self.objects(frame)[0]
+        beside = np.abs((eye + rays[road] * away[road, None] - car.pose[:3, 3])[:, :2]) - car.size[:2] / 2
+        colour[road] *= np.where((beside < 0.8).all(1), 0.3, 1)[:, None]
+        return away, colour, what
+
+
 class Frames:
     """The frames of the video, painted when they are asked for. `light` makes some of them darker."""
 
@@ -301,6 +330,41 @@ def test_what_was_painted_goes_on_in_the_light_of_each_frame(small, before, now,
         )
         done = lift.finished(less, [plate]).picture
         assert alike(done, seen, hole & fine) > 27, kind
+
+
+def test_whoever_a_frame_overlooks_is_not_what_is_behind_them(small):
+    """Or the others would get the wall behind them as red as they are."""
+    from scipy import ndimage
+
+    lane = Statue()
+    given = filmed(lane, Frames(lane))
+    memory = lift.Memory(given, lift.steadied(given)[1])
+    over = lift._overlooked(memory.looks)
+    for frame in (8, 10, 11):
+        view = memory.looks[frame]
+        _, _, what = lane.cast(view.ring.eye, view.ring.rays.reshape(-1, 3), 0)
+        walker, sure = what.reshape(view.far.shape) == WALKER, memory.sure[frame].max(0)
+        assert walker.sum() > 40 and sure[walker].mean() < 0.05
+        assert not over[frame][~ndimage.binary_dilation(walker, iterations=3)].any()  # and nothing else is lost
+
+
+def test_the_shadow_of_a_car_says_nothing_about_the_light_of_the_road(small, monkeypatch):
+    """What only other frames show would get as dark as it is."""
+    lane, asked, light = Oncoming(), [], lift._light
+    given = filmed(lane, Frames(lane))
+    steady, looks = lift.steadied(given)
+
+    def noted(off, sure, cells, shape, own=None):
+        asked.append((cells, own))
+        return light(off, sure, cells, shape, own)
+
+    monkeypatch.setattr(lift, "_light", noted)
+    lift.above(lift.Memory(given, looks), lift.look(given, 4, steady), 4)
+    car = lane.objects(4)[0]
+    cells, own = (np.concatenate(v) for v in zip(*((c.place[c.lies], o[c.lies]) for c, o in asked), strict=True))
+    beside = (np.abs(cells - car.pose[:3, 3])[:, :2] - car.size[:2] / 2).max(1)
+    assert (beside < 0.7).sum() > 100 and own[beside < 0.7].max() < 0.1
+    assert (own[beside > 2] > 0.5).sum() > 1000  # but the rest of the road does
 
 
 WAVERS, CLOSER = (1.06, 1, 0.94, 1.03, 0.97), 9 * (1.05,) + (0.8,) + 3 * (1.05,)  # how far away a trunk seems
@@ -905,6 +969,22 @@ def test_a_frame_of_another_light_goes_on_from_what_is_known():
     assert np.quantile(off[cells.x < 40], 0.9) < 0.04 and off[cells.x < 80].max() < 0.15
 
 
+def test_the_frames_that_fill_a_gap_take_turns_without_ragged_edges():
+    """Each counts for what is usual at a place as surely as it shows it, and differs from it in broad strokes."""
+    shape, cells = (80, 120), spots((80, 120))
+    count, every = len(cells.x), np.arange(80 * 120)
+    logs = [np.full((count, 3), v, np.float32) for v in (4, 4.1, 5, 5, 4.05)]
+    sure = [np.full(count, v, np.float32) for v in (1, 1, 0.2, 0.3, 1)]
+    found = [(k, every, much, light, None) for k, (much, light) in enumerate(zip(sure, logs, strict=True))]
+    usual, enough = lift._usual(found, count)
+    np.testing.assert_allclose(usual, 4.05)
+    assert (enough == 1).all() and not lift._usual(found[:1], count)[1].any()
+    dots = 0.4 * (np.random.default_rng(1).random(count) < 0.3)
+    shadow = 0.8 * (cells.x > 80)
+    off = lift._even(np.stack([dots + shadow] * 3, 1), sure[0], cells, shape)[:, 0]
+    assert np.abs(off[cells.x < 70] - 0.12).max() < 0.09 and np.abs(off[cells.x > 90] - 0.92).max() < 0.09
+
+
 def test_the_light_of_a_gap_does_not_drift_from_one_frame_to_the_next():
     """The frame before has filled it in, in the red light of a car that passes there. The next one has no such
     light, and must not take on all of it."""
@@ -917,6 +997,23 @@ def test_the_light_of_a_gap_does_not_drift_from_one_frame_to_the_next():
     np.testing.assert_allclose(kept[cells.x < 40], 0.1, atol=0.03)
     # Where the frame shows nothing itself, what others have filled in is all there is.
     np.testing.assert_array_equal(lift._light(off, sure, cells, shape, 0 * own), drifts)
+
+
+def test_the_light_of_rear_lamps_is_told_from_what_is_red_itself():
+    """From above it would hang in the air beside the car. A wall of bricks that goes on elsewhere stays red."""
+    y, x = np.indices((480, 640))
+    car = (x > 300) & (x < 420) & (y > 200) & (y < 330)
+    beside = np.hypot((300 - x).clip(0) + (x - 420).clip(0), (200 - y).clip(0) + (y - 330).clip(0))
+    grey = np.array([60, 70, 50], np.float32) * np.ones((480, 640, 1), np.float32)
+    lit = grey + (150 * np.exp(-beside / 40) * (x < 300))[..., None] * np.array([1, 0.05, 0.05], np.float32)
+    far = np.where(car, np.log(lift.SHADE * lift.FOCAL / 130), -np.inf)  # .9 m are 130 pixels
+    glow = lift._glow(lit, ~car, far)
+    assert glow[65, 72] > 0.5 and glow[65, 50] < 0.15 and not glow[65, :36].any()  # further and further away
+    left = np.log(lit[260, 290, 0] + 8) - glow[65, 72] - np.log(grey[260, 290, 0] + 8)
+    assert abs(left) < 0.4 and not glow[:, 110:].any()
+    bricks = np.where((y < 240)[..., None], np.array([140, 60, 50], np.float32), grey)
+    assert lift._glow(bricks, ~car, far).max() < 0.05
+    assert not lift._glow(lit, ~car, np.full_like(far, -np.inf)).any()  # there is no car
 
 
 def test_nothing_gets_lighter_or_more_coloured_than_it_is_seen_anywhere():
