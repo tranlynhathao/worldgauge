@@ -523,9 +523,11 @@ def _smooth(row: np.ndarray) -> np.ndarray:
 
 
 def _inwards(far: np.ndarray, what: np.ndarray, px: float) -> None:
-    """At the outlines of trees and buildings the network's distances run into those of what is behind."""
+    """At the outlines of trees and buildings the network's distances run into those of what is behind, and where
+    one house ends in front of another from the one into the other: but nothing is in between."""
     from scipy import ndimage
 
+    wide = 2 * max(1, round(6 * px)) + 1
     for kind in (TREE, BUILT):
         mine = what == kind
         inner = ndimage.binary_erosion(mine, iterations=max(1, round(7 * px)))
@@ -533,6 +535,10 @@ def _inwards(far: np.ndarray, what: np.ndarray, px: float) -> None:
             away, at = ndimage.distance_transform_edt(~inner, return_indices=True)
             rim = mine & ~inner & (away < 16 * px)
             far[rim] = far[at[0][rim], at[1][rim]]
+        low = ndimage.minimum_filter(np.where(mine, far, np.inf), wide)
+        high = ndimage.maximum_filter(np.where(mine, far, -np.inf), wide)
+        step = mine & (high - low > 2 * STEP)
+        far[step] = np.where(far - low < high - far, low, high)[step]
 
 
 def _single(

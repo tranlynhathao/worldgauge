@@ -647,6 +647,21 @@ def test_what_lies_behind_a_kerb_is_a_gap_and_not_the_kerb_drawn_longer(monkeypa
     np.testing.assert_allclose(away[around][sure[around]], true[around][sure[around]], rtol=0.01)
 
 
+@pytest.mark.parametrize("px", [1, 0.25])
+def test_one_house_ends_where_another_behind_it_begins(px):
+    """The network goes over from the one to the other within ten pixels; a long wall it sees as it is."""
+    x = np.arange(400) + 0.5
+    houses, wall = 20 + 40 * ((x - 200) / 10 + 0.5).clip(0, 1), 12 + 60 * x / 400
+    far = np.log(np.where(np.arange(200)[:, None] < 100, houses, wall))[:: round(1 / px), :: round(1 / px)]
+    seen = far.copy()
+    lift._inwards(far, np.full(far.shape, lift.BUILT), px)
+    house, wall = far[: round(80 * px)], np.s_[round(120 * px) :, round(20 * px) : -round(20 * px)]
+    np.testing.assert_allclose(house[:, : round(195 * px)], np.log(20), rtol=1e-6)
+    np.testing.assert_allclose(house[:, round(205 * px) :], np.log(60), rtol=1e-6)
+    assert np.isin(house.round(6), np.log([20, 60]).round(6)).all()
+    np.testing.assert_array_equal(far[wall], seen[wall])
+
+
 @pytest.mark.parametrize(("away", "still", "rows"), [(5.3, set(), 0), (5.3, {1}, 16), (8, set(), 56)])
 def test_no_crack_opens_between_two_things_that_touch(monkeypatch, away, still, rows):
     """One is seen above the other, 4.8 m away. What is hidden of a parked car other frames show, and nobody
