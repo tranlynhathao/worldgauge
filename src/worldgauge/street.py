@@ -7,7 +7,6 @@ lens. Lengths are in metres, axes are those of the labels, and the origin is whe
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
@@ -393,16 +392,21 @@ class View:
         return ~street.bonnet[y.clip(0, HEIGHT - 1), x.clip(0, WIDTH - 1)]
 
 
-def views(folder: Path, every: int = 1) -> Iterator[View]:
-    """What `worldgauge frames` writes, enlarged by `rebuild/repair.py`. The names tell the frames, and
-    `stood.json` where the camera stood."""
+def views(scene: Scene, folder: Path, every: int = 1, size: tuple[int, int] = (2048, 1152)) -> Iterator[View]:
+    """The frames in a folder, with their numbers as names, without the bend of the lens. They may be enlarged."""
     from PIL import Image
+    from scipy import ndimage
 
-    stood = json.loads((folder / "stood.json").read_text())
-    for path, at in islice(zip(sorted(folder.glob("[0-9]*.jpg")), stood, strict=True), 0, None, every):
-        pose = np.eye(4)
-        pose[:3, 3], pose[:3, :3] = at[:3], np.reshape(at[3:], (3, 3)).T * (1, -1, 1)  # its right, up and ahead
-        yield View(int(path.stem), pose, np.asarray(Image.open(path).convert("RGB")))
+    (x, y), stands = (straight(scene, *size).transpose(2, 0, 1) + 1) / 2, stood(scene)
+    for path in islice(sorted(folder.glob("[0-9]*.jpg")), 0, None, every):
+        with Image.open(path) as opened:
+            picture = np.asarray(opened.convert("RGB"))
+        at, seen = [y * picture.shape[0] - 0.5, x * picture.shape[1] - 0.5], np.empty((*x.shape, 3), np.uint8)
+        for k in range(3):
+            ndimage.map_coordinates(picture[..., k], at, seen[..., k], order=1, mode="nearest")
+        pose, stands_ = np.eye(4), stands[int(path.stem)]
+        pose[:3, 3], pose[:3, :3] = stands_[:3], np.reshape(stands_[3:], (3, 3)).T * (1, -1, 1)
+        yield View(int(path.stem), pose, seen)
 
 
 def classes(frames: Mapping[int, np.ndarray]) -> np.ndarray:

@@ -290,12 +290,11 @@ def test_fitting_brings_it_closer(built):
 def test_a_picture_without_bend_shows_what_a_camera_there_sees(tmp_path):
     from PIL import Image
 
-    drive, frame = Drive(), 40
-    places = (street.straight(drive, 1024, 576).reshape(-1, 2) + 1) * (WIDTH / 2, HEIGHT / 2)
-    picture = drive.paint(frame, places)[1].reshape(576, 1024, 3)
+    drive, frame, (wide, high) = Drive(), 40, (WIDTH * 3 // 2, HEIGHT * 3 // 2)
+    x, y = np.meshgrid((np.arange(wide) + 0.5) / 1.5, (np.arange(high) + 0.5) / 1.5)
+    picture = drive.paint(frame, np.stack([x, y], -1).reshape(-1, 2))[1].reshape(high, wide, 3)
     Image.fromarray((picture * 255).round().astype(np.uint8)).save(tmp_path / "040.jpg", quality=97)
-    (tmp_path / "stood.json").write_text(json.dumps(street.stood(drive)[[frame]].tolist()))
-    [view] = street.views(tmp_path)
+    [view] = street.views(drive, tmp_path, size=(1024, 576))
     there = Elsewhere(view.pose, street.unbent(1024, 576)).picture(frame) / 255
     assert view.frame == frame and np.abs(there - view.picture / 255).mean() < 0.01
 

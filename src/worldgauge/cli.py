@@ -19,9 +19,11 @@ from worldgauge import (
     check,
     cosmos,
     decoy,
+    deep,
     detect,
     judge,
     lidar,
+    lift,
     overlap,
     paste,
     repair,
@@ -519,12 +521,8 @@ def _prepare(args: argparse.Namespace) -> None:
 def _frames(args: argparse.Namespace) -> None:
     from PIL import Image
 
-    store = cosmos.Store(args.data)
-    [(video, path)] = _videos(args, store).items()
-    scene = store.scene(video.clip, video.chunk)
+    [path] = _videos(args, cosmos.Store(args.data)).values()
     args.out.mkdir(parents=True, exist_ok=True)
-    np.save(args.out / "places.npy", street.straight(scene, 2048, 1152))
-    (args.out / "stood.json").write_text(json.dumps(street.stood(scene).round(6).tolist()))
     for frame, picture in detect.frames(path, range(FRAMES)):
         Image.fromarray(picture).save(args.out / f"{frame:03}.png")
 
@@ -541,6 +539,40 @@ def _complete(args: argparse.Namespace) -> None:
     stage.film(map(paste.over, old, layers), new, quality=14)
 
 
+def _ground(scene: Scene) -> lidar.Ground:
+    way = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
+    return lidar.Ground.under(np.concatenate([lidar.still(s, scene) for s in lidar.along(scene)]), way)
+
+
+def _away(args: argparse.Namespace) -> None:
+    store = cosmos.Store(args.data)
+    [(video, path)] = _videos(args, store).items()
+    frames, measure = dict(detect.frames(path, range(FRAMES))), deep.Distances(args.code, args.weights)
+    args.out.mkdir(parents=True, exist_ok=True)
+    found = deep.away(store.scene(video.clip, video.chunk), frames, measure, *args.part)
+    np.savez_compressed(args.out / f"away-{args.part[0]}.npz", **found)
+
+
+def _names(args: argparse.Namespace) -> None:
+    [path] = _videos(args, cosmos.Store(args.data)).values()
+    (part, parts), look, found = args.part, deep.Names(), {}
+    for frame, picture in detect.frames(path, np.array_split(np.arange(FRAMES), parts)[part - 1].tolist()):
+        found[frame] = deep.named(*look(picture), look.kinds)
+        print(f"frame {frame}: {found[frame][1].max()} things", file=sys.stderr, flush=True)
+    names, owners = map(np.stack, zip(*found.values(), strict=True))
+    args.out.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(args.out / f"names-{part}.npz", frames=np.array(list(found)), names=names, owners=owners)
+
+
+def _lift(args: argparse.Namespace) -> None:
+    store = cosmos.Store(args.data)
+    [(video, path)] = _videos(args, store).items()
+    scene = store.scene(video.clip, video.chunk)
+    light = np.stack([frame[480:].mean(-1) for _, frame in detect.frames(path, range(0, FRAMES, 3))])
+    given = lift.Given.read(args.given, scene, _ground(scene), lift.lowered(light))
+    lift.write(given, lift.Painter(args.painter) if args.painter else None, args.out, args.parts)
+
+
 def _rebuild(args: argparse.Namespace) -> None:
     """The fit does not see every tenth frame. Those tell how well it went."""
     from PIL import Image
@@ -551,10 +583,8 @@ def _rebuild(args: argparse.Namespace) -> None:
     unseen = set(range(5, FRAMES, 10)) - set(street.KEYS)
     frames = dict(detect.frames(path, sorted({*range(0, FRAMES, 2), *map(int, street.KEYS), *unseen})))
     classes, scene = street.outlined(street.classes(frames), frames), store.scene(video.clip, video.chunk)
-    way = np.stack([scene.camera_pose(frame)[:3, 3] for frame in range(FRAMES)])
-    earth = lidar.Ground.under(np.concatenate([lidar.still(s, scene) for s in lidar.along(scene)]), way)
     with np.load(args.network) as rebuilt:
-        world = street.build(scene, rebuilt, classes, frames, earth)
+        world = street.build(scene, rebuilt, classes, frames, _ground(scene))
     kept = {f: frames.pop(f) for f in unseen}
     before = street.likeness(world, kept)
 
@@ -589,7 +619,7 @@ def _road(args: argparse.Namespace) -> None:
     store = cosmos.Store(args.data)
     [video] = _videos(args, store)
     world = street.read(args.street, store.scene(video.clip, video.chunk))
-    laid = road.lay(world, street.views(args.frames, 3))
+    laid = road.lay(world, street.views(world.scene, args.frames, 3))
     args.out.write_bytes(laid.pack())
     print(f"{(laid.known > 0).mean():.0%} of {' x '.join(map(str, laid.known.shape))} known")
 
@@ -800,20 +830,42 @@ def main() -> None:
     again = commands.add_parser(
         "rebuild", help="make a street in 3D out of one video: needs torch, transformers, scipy"
     )
-    every = commands.add_parser(
-        "frames", help="write every frame of one video, and how to see it without the lens"
-    )
+    every = commands.add_parser("frames", help="write every frame of one video")
     above = commands.add_parser("road", help="lay the frames on the road, as one sharp picture from above")
     whole = commands.add_parser(
         "complete", help="write one video with those in it whom it leaves out, for a folder like that of --data"
     )
-    for command in (given, again, every, above, whole):
+    far = commands.add_parser(
+        "away", help="measure how far away everything in one video is: needs torch, scipy, Depth Anything 3"
+    )
+    parts = commands.add_parser(
+        "names", help="name the parts of every frame of one video: needs torch, torchvision, transformers"
+    )
+    higher = commands.add_parser(
+        "lift", help="draw one video as a camera above the one that filmed would have seen it: needs scipy"
+    )
+    for command in (given, again, every, above, whole, far, parts, higher):
         command.add_argument("--sample", type=Path, required=True)
         command.add_argument("--clip", required=True, help="the start of its name is enough")
         command.add_argument("--chunk", type=int, choices=(0, 1), required=True)
         command.add_argument("--weather", choices=cosmos.WEATHERS, required=True)
         command.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
         command.add_argument("--out", type=Path, required=True)
+    higher.add_argument(
+        "--given",
+        type=Path,
+        required=True,
+        help="a folder with what `rebuild/enlarge.py`, `away` and `names` wrote: `whole`, `away` and `names`",
+    )
+    higher.add_argument("--painter", type=Path, help="LaMa as an ONNX file, for what no frame shows")
+    higher.add_argument("--parts", type=int, default=1, help="how many processes")
+    higher.set_defaults(run=_lift)
+    far.add_argument("--code", type=Path, required=True, help="github.com/ByteDance-Seed/depth-anything-3")
+    far.add_argument("--weights", type=Path, required=True, help="a folder with config.json, model.safetensors")
+    for command in (far, parts):
+        command.add_argument("--part", type=_part, default=(1, 1), help="of the frames, such as 1/2")
+    far.set_defaults(run=_away)
+    parts.set_defaults(run=_names)
     given.set_defaults(run=_prepare)
     every.set_defaults(run=_frames)
     again.add_argument("--network", type=Path, required=True, help="the output of `rebuild/network.py`")
@@ -823,7 +875,7 @@ def main() -> None:
 
     above.add_argument("--street", type=Path, required=True, help="the output of `rebuild`")
     above.add_argument(
-        "--frames", type=Path, required=True, help="those of `frames`, enlarged by rebuild/repair.py"
+        "--frames", type=Path, required=True, help="those of `frames`, enlarged by rebuild/enlarge.py"
     )
     above.set_defaults(run=_road)
     whole.add_argument("--people", type=Path, required=True, help="those whom rebuild/photograph.mjs drew")

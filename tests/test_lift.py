@@ -1,0 +1,342 @@
+"""The view from above the camera on a world made by hand, of which every ray is known."""
+
+import json
+from functools import lru_cache
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+from test_judge import Road
+
+from worldgauge import lidar, lift
+from worldgauge.scene import HEIGHT, WIDTH, Object
+
+COUNT, STEP = 13, 0.75  # frames, and metres from one to the next
+ROAD, WALL, SKY, WALKER, CAR = 0, 2, 10, 11, 13  # the classes of what is in it
+FULL = {name: getattr(lift, name) for name in ("WIDE", "HIGH", "FOCAL", "FRAMES", "WINDOWS", "mirrors")}
+
+
+class Lane(Road):
+    """The camera drives along a road towards a wall. A blue car is parked on the left, somebody in red walks on
+    the right, and a grey car that is filmed too hides the road right in front."""
+
+    def __init__(self):
+        super().__init__({})
+
+    def camera_pose(self, frame: int) -> np.ndarray:
+        pose = super().camera_pose(frame)
+        pose[0, 3] = frame * STEP
+        return pose
+
+    def onward(self, far: float) -> np.ndarray:
+        return np.stack([self.camera_pose(f) for f in range(COUNT, COUNT + int(far / STEP))])
+
+    def objects(self, frame: int) -> list[Object]:
+        car, walker = np.eye(4), np.eye(4)
+        car[:3, 3], walker[:3, 3] = (17, 4, 0.8), (15 + 0.05 * frame, -3, 0.85)
+        return [
+            Object(id="car", kind="Automobile", moving=False, size=np.array([4.5, 1.9, 1.6]), pose=car),
+            Object(id="walker", kind="Person", moving=True, size=np.array([0.6, 0.6, 1.7]), pose=walker),
+        ]
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, light: float = 1, spot=False, without=()):
+        """How long each ray is, the colour that it meets, and its class of Cityscapes. With `spot` a shadow lies
+        on the road."""
+        with np.errstate(divide="ignore", invalid="ignore"):
+            to_road = np.where(rays[:, 2] < 0, -eye[2] / rays[:, 2], np.inf)
+            to_wall = np.where(rays[:, 0] > 0, (45 - eye[0]) / rays[:, 0], np.inf)
+            to_wall[eye[2] + rays[:, 2] * to_wall > 9] = np.inf
+            to_things = []
+            for o in self.objects(frame):
+                if o.id in without:
+                    to_things.append(np.full(len(rays), np.inf))
+                    continue
+                sides = (o.pose[:3, 3] + np.array([[-0.5], [0.5]]) * o.size - eye)[:, None] / rays
+                near, far = sides.min(0).max(1), sides.max(0).min(1)
+                to_things.append(np.where((near < far) & (near > 0), near, np.inf))
+        away = np.min([to_road, to_wall, *to_things], 0)
+        place = eye + rays * np.where(np.isfinite(away), away, 0)[:, None]
+        road, wall, car, walker = (np.isfinite(away) & (away == to) for to in (to_road, to_wall, *to_things))
+        colour, what = np.tile([140.0, 170, 230], (len(rays), 1)), np.full(len(rays), SKY)
+        x, y, z = place.T
+        wave = 25 * np.sin(1.3 * x) * np.cos(1.1 * y)
+        colour[road] = (np.array([95, 95, 100]) + wave[:, None])[road]
+        colour[road & (np.abs(y - 1.6) < 0.15)] = 220, 220, 210  # a line along the road
+        if spot:
+            colour[road & (np.hypot(x - 8.5, y + 0.5) < 0.8)] *= 0.4
+        colour[wall] = (np.array([180, 140, 90]) + 25 * np.sin(y + z)[:, None])[wall]
+        colour[car], colour[walker] = (40, 60, 190), (200, 40, 40)
+        what[road], what[wall], what[car], what[walker] = ROAD, WALL, CAR, WALKER
+        return away, (colour * light).clip(0, 255), what
+
+
+class Frames:
+    """The frames of the video, painted when they are asked for. `light` makes some of them darker."""
+
+    def __init__(self, lane: Lane, light=lambda frame: 1, spot=()):
+        x, y = np.meshgrid(np.arange(WIDTH) + 0.5, np.arange(HEIGHT) + 0.5)
+        self.rays = lane.camera.rays(np.c_[x.ravel(), y.ravel()])
+
+        @lru_cache(COUNT)
+        def painted(frame):
+            pose = lane.camera_pose(frame)
+            return lane.cast(pose[:3, 3], self.rays @ pose[:3, :3].T, frame, light(frame), frame in spot)
+
+        self.painted = painted
+
+    def __getitem__(self, frame: int) -> np.ndarray:
+        picture = self.painted(frame)[1].reshape(HEIGHT, WIDTH, 3).round().astype(np.uint8)
+        picture[lift.bonnet(0)] = 90, 90, 95
+        return picture
+
+
+@pytest.fixture(scope="module")
+def small():
+    """Everything four times smaller, only a few frames, and a dry road."""
+    sizes = {"WIDE": 544, "HIGH": 312, "FOCAL": 272 / lift.SIDE, "FRAMES": COUNT, "WINDOWS": 1}
+    with pytest.MonkeyPatch.context() as patch:
+        for name, value in {**sizes, "mirrors": lambda frames: False}.items():
+            patch.setattr(lift, name, value)
+        yield
+
+
+def filmed(lane: Lane, frames: Frames, far=lambda away, what: away) -> lift.Given:
+    """What the networks would say of the video if they were right, or with their distances changed by `far`."""
+    names, away = [], []
+    for frame in range(COUNT):
+        long, _, what = (v.reshape(HEIGHT, WIDTH, -1)[1::2, ::2].squeeze() for v in frames.painted(frame))
+        names.append(what)
+        code = np.log(np.where(np.isfinite(long), far(long, what), 300) / 0.5) / 0.002
+        away.append(code.round().clip(1, 65535))
+    names = np.stack(names).astype(np.uint8)
+    owners = np.select([names == CAR, names == WALKER], [1, 2], 0).astype(np.uint8)
+    earth = lidar.Ground(np.array([-10.0, -40]), np.zeros((400, 320)), np.zeros((400, 320), np.float32))
+    return lift.Given(lane, earth, frames, names, owners, np.stack(away).astype(np.uint16), lift.bonnet(0))
+
+
+@pytest.fixture(scope="module")
+def drive(small) -> tuple[Lane, lift.Memory, lift.Steady]:
+    """A drive on which every third frame is darker, and in one a shadow lies on the road."""
+    lane = Lane()
+    given = filmed(lane, Frames(lane, light=lambda frame: 1 - 0.25 * (frame % 3 == 1), spot=(7,)))
+    steady, looks = lift.steadied(given)
+    return lane, lift.Memory(given, looks), steady
+
+
+def truth(lane: Lane, one: lift.Raised, **how) -> tuple[np.ndarray, np.ndarray]:
+    """What a camera there sees indeed, and its classes."""
+    slope = one.top - (np.arange(lift.HIGH) + 0.5) / lift.FOCAL
+    way = one.stand.face + lift.SIDE - (np.arange(lift.WIDE) + 0.5) / lift.FOCAL
+    rays = lift.rays(way, slope).reshape(-1, 3)
+    _, colour, what = lane.cast(one.stand.eye + np.array([0, 0, one.up]), rays, one.frame, **how)
+    return colour.reshape(lift.HIGH, lift.WIDE, 3), what.reshape(lift.HIGH, lift.WIDE)
+
+
+def alike(a: np.ndarray, b: np.ndarray, where: np.ndarray) -> float:
+    """How alike two pictures are in some places, in decibels."""
+    return float(10 * np.log10(255**2 / np.maximum(np.mean((a[where].astype(float) - b[where]) ** 2), 1e-3)))
+
+
+def inner(what: np.ndarray, px: int = 3) -> np.ndarray:
+    """Away from the outlines, where a pixel shows a bit of both."""
+    from scipy import ndimage
+
+    return ndimage.maximum_filter(what, 2 * px + 1) == ndimage.minimum_filter(what, 2 * px + 1)
+
+
+class Flat(lift.Painter):
+    """A painter who fills every gap with one colour, and keeps what was shown."""
+
+    def __init__(self):
+        self.shown = []
+
+    def _run(self, _, given: dict) -> list[np.ndarray]:
+        image, mask = given["image"], given["mask"]
+        assert image.shape == (1, 3, 512, 512) and mask.shape == (1, 1, 512, 512)
+        self.shown.append((image[0], mask[0, 0] > 0))
+        return [np.where(mask > 0, np.array([10, 200, 30], np.float32)[None, :, None, None], 255 * image)]
+
+
+def test_a_frame_from_above_shows_what_is_there(drive):
+    lane, memory, steady = drive
+    plate = lift.above(memory, lift.look(memory.given, 8, steady), 8, whole=True)
+    seen, what = truth(lane, plate)
+    fine, done = inner(what), lift.finished(plate).picture
+    for kind, least in {ROAD: 27, WALL: 27, SKY: 40, WALKER: 30, CAR: 32}.items():
+        assert alike(done, seen, fine & (what == kind)) > least, kind
+    others = fine & (what == ROAD) & ~plate.own  # the car that films hides most of it
+    assert others.sum() > 20_000 and plate.sure[others].mean() > 0.98
+    assert alike(done, seen, others) > 27  # though the frames differ in their light, and one shows a shadow there
+    # Behind somebody who walks is what other frames show.
+    behind, _ = truth(lane, plate, without=["walker"])
+    hidden = fine & (what == WALKER) & (plate.sure > 0.9)
+    assert hidden.sum() > 200 and alike(plate.picture, behind, hidden) > 22
+
+
+def in_fog(away: np.ndarray) -> np.ndarray:
+    """On the right everything further than 9 m fades, and the network takes it for near."""
+    return np.where(np.arange(away.shape[1]) > 320, np.minimum(away, 9), away)
+
+
+@pytest.mark.parametrize(("far", "thick"), [(lambda away: 1.3 * away, False), (in_fog, True)])
+def test_everything_is_as_far_away_as_the_road_tells(small, far, thick):
+    lane = Lane()
+    given = filmed(lane, frames := Frames(lane), lambda away, what: far(away))
+    steady, _ = lift.steadied(given)
+    view = lift.look(given, 12, steady)
+    assert steady.thick is thick
+    pose = lane.camera_pose(12)
+    true = np.log(lane.cast(pose[:3, 3], view.ring.rays.reshape(-1, 3), 12)[0].reshape(view.far.shape))
+    named = view.ring.of(frames.painted(12)[2].reshape(HEIGHT, WIDTH), 0)
+    for kind, group in {ROAD: lift.GROUND, WALL: lift.BUILT, CAR: lift.VEHICLE, WALKER: lift.PERSON}.items():
+        where = view.known & (named == kind) & (view.what == group)
+        assert where.sum() > 500
+        assert np.median(np.abs(view.far - true)[where]) < (0.01 if kind == ROAD else 0.15), kind
+
+
+def test_a_film_comes_with_what_the_viewer_needs(small, drive, tmp_path):
+    _, memory, _ = drive
+    lift.write(memory.given, Flat(), tmp_path, frames=(7, 8))
+    for name, up, top in (("inside", 0, 0.8), ("behind", lift.LIFT, 0.375)):
+        about = json.loads((tmp_path / "views" / name / "views.json").read_text())
+        assert about["map"] == [68, 39] and about["small"] == 4
+        np.testing.assert_allclose(about["round"], [lift.SIDE, top, top - 312 / lift.FOCAL], atol=1e-5)
+        assert [one["at"] for one in about["pictures"]] == [7, 8]
+        stood = np.array([one["stood"] for one in about["pictures"]]).reshape(2, 4, 3)
+        np.testing.assert_allclose(stood[:, 0], [[7 * STEP, 0, up], [8 * STEP, 0, up]], atol=1e-5)
+        np.testing.assert_allclose(stood[0, 1:], [[0, -1, 0], [0, 0, 1], [1, 0, 0]], atol=1e-5)
+        assert (tmp_path / "views" / name / "far.bin").stat().st_size == 2 * 68 * 39
+        picture, few = (
+            np.asarray(Image.open(tmp_path / part)) for part in (f"{name}/008.jpg", f"views/{name}/small/008.png")
+        )
+        assert picture.shape == (312, 544, 3) and few.shape == (78, 544)
+        code, people, cars, told = np.split(few.astype(float), 4, 1)
+        assert (code == 255).mean() > 0.1 and people.max() == cars.max() == 255
+        sees = picture[2::4, 2::4].astype(float)[people == 255]
+        np.testing.assert_allclose(np.median(sees, 0), [200, 40, 40], atol=8)
+        assert (told == 255).mean() > (0.99 if name == "inside" else 0.3)
+        assert told.min() >= 50
+
+
+def test_a_distance_is_coded_in_even_steps():
+    away = np.repeat([1.0, 20, 400, 400, 5], 8)[None].repeat(16, 0)
+    away[:8, 36:] = 9  # the edge of something
+    sky = np.zeros(away.shape, bool)
+    sky[:, 24:32] = True
+    code = lift.coded(np.log(away), sky)
+    middle = round(1 + 254 * np.log(20) / np.log(400))
+    assert code.tolist() == [
+        [1, middle, 254, 255, 0],
+        [1, middle, 254, 255, round(1 + 254 * np.log(5) / np.log(400))],
+    ]
+
+
+def test_the_bonnet_is_what_stays_while_the_street_goes_by():
+    street = np.random.default_rng(1).uniform(60, 190, (41, HEIGHT - 480, WIDTH)).astype(np.float32)
+    middle = (np.arange(WIDTH) > 420) & (np.arange(WIDTH) < 900)
+    for shown, lower in ((True, 0), (middle, 34), (False, None)):  # where little of its edge is seen it lies lower
+        assert lift.lowered(np.where(lift.bonnet(0)[480:] & shown, 100, street)) == lower
+    assert not lift.bonnet(None).any() and lift.bonnet(0).sum() > lift.bonnet(34).sum() > 50_000
+
+
+def test_a_car_right_ahead_reaches_a_little_below_the_edge_of_the_bonnet():
+    names, owners = np.zeros((2, 1, HEIGHT // 2, WIDTH // 2), np.uint8)
+    names[0, 250:], names[0, 200:320, 100:140] = CAR, CAR  # the car that films, and another
+    owners[0, 250:], owners[0, 200:320, 100:140] = 1, 2
+    given = lift.Given(None, None, [], names, owners, None, np.arange(HEIGHT)[:, None].repeat(WIDTH, 1) >= 580)
+    own = given.own(0)
+    assert own[580:, :200].all() and own[580:, 280:].all() and not own[:580].any()
+    assert not own[580:638, 201:279].any() and own[642:, 201:279].all()
+
+
+@pytest.fixture
+def wet(monkeypatch) -> tuple[lift.Ring, np.ndarray, np.ndarray]:
+    """What a frame shows of a road with yellow lines, dry and with lights that are mirrored in it."""
+    for name, value in FULL.items():
+        monkeypatch.setattr(lift, name, value)
+    ring = lift.Ring(Lane(), 0, lift.COARSE)
+    dry = np.full((HEIGHT, WIDTH, 3), 90, np.float32)
+    board = Image.new("L", (WIDTH, HEIGHT))
+    for x in (380, 900):
+        ImageDraw.Draw(board).line([(640, 300), (x, 700)], fill=255, width=5)
+    dry[np.asarray(board) > 0] = 190, 160, 60
+    lights = np.zeros_like(dry)
+    for i, colour in enumerate([(120, 10, 10), (10, 110, 70), (120, 10, 10), (110, 100, 20)]):
+        way = np.abs(ring.around - (0.35 - 0.22 * i)).argmin()  # a stripe that stands upright in the picture
+        x, y = ring.x[:, way], np.arange(HEIGHT)
+        at = np.interp(y + 0.5, ring.y[:, way], x)
+        lights += np.exp(-(((np.arange(WIDTH) + 0.5 - at[:, None]) / 5) ** 2))[..., None] * np.array(colour)
+    lights[:330] = 0
+    return ring, dry, dry + lights
+
+
+def test_a_wet_road_is_one_that_mirrors_lights(wet):
+    ring, dry, shining = wet
+    assert lift.mirrors([(ring, shining), (ring, shining)]) and not lift.mirrors([(ring, dry), (ring, dry)])
+
+
+def test_lights_in_the_road_go_on_towards_the_camera(wet):
+    ring, dry, shining = wet
+    wide = len(ring.around)
+    road = (ring.slope[:, None] < -0.08) & (ring.slope[:, None] > -0.3) & np.ones((1, wide), bool)
+    view = SimpleNamespace(ring=ring, what=np.where(road, lift.GROUND, lift.SKY), known=road)
+    found = lift._lights(view, shining)
+    true = ring.of(shining - dry) * road[..., None]
+    row = np.abs(ring.slope + 0.2).argmin()
+    assert alike(found[row][None], true[row][None], np.ones((1, wide), bool)) > 30
+    gap = np.zeros((lift.HIGH, lift.WIDE), bool)
+    gap[800:] = True  # what the frame does not show of the picture from above
+    memory = SimpleNamespace(looks=[view], lights=[found])
+    more = lift._mirrored(memory, 0, gap)
+    column = np.abs(ring.around - 0.35).argmin()
+    assert more[205, column, 0] > 60 > 30 > more[-1, column, 0] > 2 and not more[:190].any()
+    assert np.abs(more[205, column + 20]).max() < 5
+
+
+def spots(shape: tuple[int, int]) -> lift._Spots:
+    y, x = (v.ravel() for v in np.indices(shape))
+    return lift._Spots(y, x, np.zeros((len(y), 3)), np.ones(len(y), bool))
+
+
+def test_a_frame_of_another_light_goes_on_from_what_is_known():
+    shape, cells = (80, 120), spots((80, 120))
+    here = 4 + 0.3 * np.sin(cells.x / 3)[:, None] * np.ones(3)
+    darker = (-0.4 + 0.002 * cells.x)[:, None] + np.array([0.02, 0, -0.02])
+    theirs = here + darker
+    theirs[(cells.y - 40) ** 2 + (cells.x - 20) ** 2 < 64] -= 1.2  # something dark that is there only
+    more = lift._light(here - theirs, (cells.x < 40).astype(np.float32), cells, shape)
+    off = np.abs(more + darker).max(1)
+    assert np.quantile(off[cells.x < 40], 0.9) < 0.04 and off[cells.x < 80].max() < 0.15
+
+
+def test_the_light_of_the_road_goes_on_where_nobody_saw_it():
+    shape, cells = (96, 180), spots((96, 180))
+    light = np.repeat((3 + 0.004 * cells.y + 0.002 * cells.x)[:, None], 3, 1).astype(np.float32)
+    known = (cells.x > 90) & (cells.y < 60)
+    line = np.abs(cells.x - 120) < 3
+    on = lift._goes_on(np.where(line[:, None], light + 1, light), known.astype(np.float32), cells, shape)
+    np.testing.assert_allclose(on[known], light[known], atol=0.06)
+    assert light[known].min() - 0.02 < on.min() and on.max() < light[known].max() + 0.02
+    assert np.abs(np.diff(on.reshape(*shape, 3), axis=1)).max() < 0.02  # no edge anywhere
+    assert np.isfinite(lift._goes_on(light, np.zeros(len(light)), cells, shape)).all()
+
+
+def test_wide_gaps_are_painted_and_narrow_ones_left():
+    picture = np.full((1248, 2176, 3), 120, np.float32)
+    gap = np.zeros(picture.shape[:2], bool)
+    gap[700:1248, 200:2100] = gap[100:200, 300:420] = gap[300:308, 100:900] = True
+    picture[gap] = 0  # what is hidden must not be mixed into what the painter is shown
+    done, painted = (painter := Flat())(picture, gap)
+    assert len(painter.shown) > 2
+    for shown, hidden in painter.shown:
+        assert not shown[:, hidden].any()
+        assert 255 * shown[1, ~hidden].min() > 108  # 120 is around the gaps, and 200 what was painted before
+    wide = gap.copy()
+    wide[300:308] = False
+    assert painted[wide].all() and not painted[300:308].any()
+    np.testing.assert_allclose(done[wide], np.broadcast_to([10, 200, 30], (wide.sum(), 3)), atol=2)
+    from scipy import ndimage
+
+    near = ndimage.distance_transform_edt(~wide) <= lift.Painter.RIM + 1
+    assert not painted[~near].any() and (done[~near & ~gap] == 120).all()

@@ -1,6 +1,6 @@
 # One street of the viewer in one weather, from the generated video to everything that the browser loads. The street is
-# rebuilt in 3D. The frames of the video are enlarged and laid on its road. Then the viewer photographs it from where its
-# camera goes, and what is torn or smeared there is repaired.
+# rebuilt in 3D, and the enlarged frames of the video are laid on its road. For the pictures two networks find how far
+# away everything in the video is and what it is. With that, every frame is drawn as a camera a little higher sees it.
 name: Street
 
 on:
@@ -16,10 +16,12 @@ env:
   STREET: ${{ inputs.street }}
   CODE: 20a36788e437148951678f644e2fbc5ef70f35ae
   WEIGHTS: https://huggingface.co/nvidia/instant-nurec/resolve/73536a971c00ff9d505c93815c90ef31414c21da/pth/instant_nurec_pa_front_1.1.0.pth
-  HARMONIZER: https://huggingface.co/nvidia/Harmonizer/resolve/20ca33d4612b1e98e0526b3a7ee604af5b289f58/harmonizer_nontemporal.pt
-  HARMONIZER_SHA256: ece8e2daa914e8c2a027a2da94e0eb2064491d5b3fd8514009fae9a442e06e90
   FINER: https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
   FINER_SHA256: 49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb
+  DEPTH: https://huggingface.co/depth-anything/DA3-BASE/resolve/f4a6c9b3c95e41c82048423d3493a81ec3fa810e
+  DEPTH_SHA256: e01067dc1659613083d9145a9a2547ccdbe6ccbbf83c4fe7b3e8a4e2bdae78b5
+  PAINTER: https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx
+  PAINTER_SHA256: 1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6
   WHICH: >-
     .[] | select(.name == $name) | "VIDEO=--sample measurements/\(.set)/sample.csv.gz --clip \(.clip) --chunk \(.chunk) --weather \($weather)"
 
@@ -52,7 +54,7 @@ jobs:
     name: Enlarge ${{ matrix.part }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    strategy: { matrix: { part: [0, 1, 2, 3] } }
+    strategy: { matrix: { part: [1, 2, 3, 4] } }
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -60,9 +62,44 @@ jobs:
       - run: jq -r --arg name "${STREET%-*}" --arg weather "${STREET##*-}" "$WHICH" web/streets.json >> "$GITHUB_ENV"
       - run: uv run --no-sync worldgauge frames $VIDEO --out frames
       - run: curl -sSfL --retry 5 -o finer.pth "$FINER" && echo "$FINER_SHA256  finer.pth" | sha256sum -c
-      - run: uv run rebuild/repair.py --finer finer.pth --views frames --part ${{ matrix.part }}/4 --out pictures && cp frames/stood.json pictures
+      - run: uv run rebuild/enlarge.py --finer finer.pth --frames frames --part ${{ matrix.part }}/4 --out whole
       - uses: actions/upload-artifact@v7
-        with: { name: "inside-${{ inputs.street }}-${{ matrix.part }}", path: pictures, retention-days: 7 }
+        with: { name: "whole-${{ inputs.street }}-${{ matrix.part }}", path: whole, retention-days: 7 }
+
+  away:
+    name: Measure distances ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: { matrix: { part: [1, 2] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - run: uv pip install --torch-backend cpu torch==2.9.1 einops==0.8.1 omegaconf==2.3.0 addict==2.4.0 safetensors==0.6.2 scipy==1.16.3
+      - run: jq -r --arg name "${STREET%-*}" --arg weather "${STREET##*-}" "$WHICH" web/streets.json >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with: { repository: ByteDance-Seed/depth-anything-3, ref: 3d835ec1a5802d64a8b8b15f817a1ab54809bfe4, path: depth }
+      - run: |
+          mkdir weights && curl -sSfL --retry 5 -o weights/config.json "$DEPTH/config.json" -o weights/model.safetensors "$DEPTH/model.safetensors"
+          echo "$DEPTH_SHA256  weights/model.safetensors" | sha256sum -c
+      - run: uv run --no-sync worldgauge away $VIDEO --code depth --weights weights --part ${{ matrix.part }}/2 --out away
+      - uses: actions/upload-artifact@v7
+        with: { name: "away-${{ inputs.street }}-${{ matrix.part }}", path: away, retention-days: 7 }
+
+  names:
+    name: Name the parts ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy: { matrix: { part: [1, 2] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - run: uv pip install --torch-backend cpu torch==2.9.1 torchvision==0.24.1 transformers==4.57.6 scipy==1.16.3
+      - run: jq -r --arg name "${STREET%-*}" --arg weather "${STREET##*-}" "$WHICH" web/streets.json >> "$GITHUB_ENV"
+      - run: uv run --no-sync worldgauge names $VIDEO --part ${{ matrix.part }}/2 --out names
+      - uses: actions/upload-artifact@v7
+        with: { name: "names-${{ inputs.street }}-${{ matrix.part }}", path: names, retention-days: 7 }
 
   road:
     name: Lay the road
@@ -78,76 +115,46 @@ jobs:
       - uses: actions/download-artifact@v7
         with: { name: "street-${{ inputs.street }}", path: streets }
       - uses: actions/download-artifact@v7
-        with: { pattern: "inside-${{ inputs.street }}-*", path: pictures, merge-multiple: true }
-      - run: uv run --no-sync worldgauge road $VIDEO --street "streets/$STREET.street" --frames pictures --out "streets/$STREET.road"
-      - run: ONE=${STREET%-*} web/site.sh && cp pictures/stood.json build/site
-        env: { WORLDGAUGE: uv run --no-sync worldgauge }
+        with: { pattern: "whole-${{ inputs.street }}-*", path: whole, merge-multiple: true }
+      - run: uv run --no-sync worldgauge road $VIDEO --street "streets/$STREET.street" --frames whole --out "streets/$STREET.road"
       - uses: actions/upload-artifact@v7
         with: { name: "road-${{ inputs.street }}", path: "streets/*.road", retention-days: 7 }
-      - uses: actions/upload-artifact@v7
-        with: { name: "site-${{ inputs.street }}", path: build/site, retention-days: 7 }
 
-  photograph:
-    name: Photograph
-    needs: road
-    runs-on: macos-latest   # which has a graphics chip
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
-        with: { name: "site-${{ inputs.street }}", path: site }
-      - run: npm install --no-save --silent playwright-core@1.56.1
-      - run: |
-          python3 -m http.server 8000 --directory site > /dev/null 2>&1 &
-          sleep 2
-          for from in inside behind around; do node rebuild/photograph.mjs http://localhost:8000/ "$STREET" $from views/$from site/stood.json; done
-      - uses: actions/upload-artifact@v7
-        with: { name: "views-${{ inputs.street }}", path: views, retention-days: 7 }
-
-  repair:
-    name: Repair ${{ matrix.from }} ${{ matrix.part }}
-    needs: photograph
+  lift:
+    name: Lift the frames
+    needs: [enlarge, away, names]
     runs-on: ubuntu-latest
-    timeout-minutes: 150
-    strategy: { matrix: { from: [behind, around], part: [0, 1, 2, 3, 4, 5] } }
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - run: uv pip install scipy==1.16.3
+      - run: jq -r --arg name "${STREET%-*}" --arg weather "${STREET##*-}" "$WHICH" web/streets.json >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v7
-        with: { name: "views-${{ inputs.street }}", path: views }
-      - run: |
-          curl -sSfL --retry 5 -o harmonizer.pt "$HARMONIZER" && echo "$HARMONIZER_SHA256  harmonizer.pt" | sha256sum -c
-          curl -sSfL --retry 5 -o finer.pth "$FINER" && echo "$FINER_SHA256  finer.pth" | sha256sum -c
-      - run: uv run rebuild/repair.py --weights harmonizer.pt --finer finer.pth --views views/${{ matrix.from }} --part ${{ matrix.part }}/6 --out pictures
-      - uses: actions/upload-artifact@v7
-        with: { name: "${{ matrix.from }}-${{ inputs.street }}-${{ matrix.part }}", path: pictures, retention-days: 7 }
-
-  pack:
-    name: Pack the films
-    needs: repair
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions: { contents: write }
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
+        with: { pattern: "whole-${{ inputs.street }}-*", path: given/whole, merge-multiple: true }
       - uses: actions/download-artifact@v7
-        with: { name: "views-${{ inputs.street }}", path: views }
+        with: { pattern: "away-${{ inputs.street }}-*", path: given/away, merge-multiple: true }
       - uses: actions/download-artifact@v7
-        with: { pattern: "inside-${{ inputs.street }}-*", path: pictures/inside, merge-multiple: true }
-      - uses: actions/download-artifact@v7
-        with: { pattern: "behind-${{ inputs.street }}-*", path: pictures/behind, merge-multiple: true }
-      - uses: actions/download-artifact@v7
-        with: { pattern: "around-${{ inputs.street }}-*", path: pictures/around, merge-multiple: true }
+        with: { pattern: "names-${{ inputs.street }}-*", path: given/names, merge-multiple: true }
+      - run: curl -sSfL --retry 5 -o painter.onnx "$PAINTER" && echo "$PAINTER_SHA256  painter.onnx" | sha256sum -c
+      - run: uv run --no-sync worldgauge lift $VIDEO --given given --painter painter.onnx --parts "$(nproc)" --out lifted
+        env: { OMP_NUM_THREADS: 1, OPENBLAS_NUM_THREADS: 1 }
       - run: |
           mkdir films
-          for from in inside behind; do uv run rebuild/film.py pictures/$from views/$from "films/$STREET.$from.film" --moving; done
-          uv run rebuild/film.py pictures/around views/around "films/$STREET.around.film"
+          for from in inside behind; do uv run rebuild/film.py lifted/$from lifted/views/$from "films/$STREET.$from.film" --moving; done
       - uses: actions/upload-artifact@v7
         with: { name: "films-${{ inputs.street }}", path: films, retention-days: 7 }
-      - if: inputs.keep
-        uses: actions/download-artifact@v7
-        with: { pattern: "{street,road}-${{ inputs.street }}", path: films, merge-multiple: true }
-      - if: inputs.keep
-        run: gh release upload streets films/* --clobber
+
+  keep:
+    name: Keep
+    if: inputs.keep
+    needs: [road, lift]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { pattern: "{street,road,films}-${{ inputs.street }}", path: films, merge-multiple: true }
+      - run: gh release upload streets films/* --clobber
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
