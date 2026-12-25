@@ -63,3 +63,20 @@ jobs:
           cp -R whole/video out
       - uses: actions/upload-artifact@v7
         with: { name: "complete-${{ matrix.street }}", path: out }
+
+  tell:   # who of those who were put back is found, for measurements/streets/completed.json
+    needs: look
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - uses: actions/download-artifact@v7
+        with: { pattern: "complete-*", path: after }
+      - run: |
+          uv run worldgauge judge --found measurements/streets/found.jsonl.gz --confirmed measurements/streets/confirmed.jsonl.gz \
+            --pasted measurements/streets/pasted.jsonl.gz --out before.jsonl
+          uv run rebuild/completed.py before.jsonl after/*/judged.jsonl | tee completed.json
+      - uses: actions/upload-artifact@v7
+        with: { name: completed, path: completed.json }
