@@ -21,6 +21,7 @@ from worldgauge import (
     decoy,
     deep,
     detect,
+    ground,
     judge,
     lidar,
     lift,
@@ -564,6 +565,22 @@ def _names(args: argparse.Namespace) -> None:
     np.savez_compressed(args.out / f"names-{part}.npz", frames=np.array(list(found)), names=names, owners=owners)
 
 
+def _underfoot(args: argparse.Namespace) -> None:
+    store = cosmos.Store(args.data)
+    videos = _videos(args, store)
+    scene = store.scene(next(iter(videos)).clip, args.chunk)
+    hits = ground.hits(lidar.along(scene, lidar.EVERY), scene)
+    with args.out.open("w") as out:
+        for video in videos:
+            names: dict[int, np.ndarray] = {}
+            for path in sorted((args.names / video.weather).glob("*.npz")):
+                with np.load(path) as part:
+                    names |= zip(part["frames"].tolist(), part["names"], strict=True)
+            for thing, (water, frames) in ground.on_water(scene, names).items():
+                row = {"clip": video.clip, "chunk": video.chunk, "weather": video.weather, "object": thing}
+                print(json.dumps(row | {"hits": hits[thing], "water": water, "frames": frames}), file=out)
+
+
 def _lift(args: argparse.Namespace) -> None:
     store = cosmos.Store(args.data)
     [(video, path)] = _videos(args, store).items()
@@ -825,6 +842,19 @@ def main() -> None:
     show.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     show.add_argument("--out", type=Path, required=True)
     show.set_defaults(run=_stage)
+
+    feet = commands.add_parser(
+        "ground", help="see whether videos paint water where the laser scanner hit the ground under a road user"
+    )
+    feet.add_argument("--sample", type=Path, required=True)
+    feet.add_argument("--clip", required=True, help="the start of its name is enough")
+    feet.add_argument("--chunk", type=int, choices=(0, 1), required=True)
+    feet.add_argument(
+        "--names", type=Path, required=True, help="a folder for every weather with what `names` wrote"
+    )
+    feet.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    feet.add_argument("--out", type=Path, required=True)
+    feet.set_defaults(run=_underfoot)
 
     given = commands.add_parser("prepare", help="write what the network of `rebuild` needs of one video")
     again = commands.add_parser(
