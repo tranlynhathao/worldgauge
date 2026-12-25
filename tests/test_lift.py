@@ -104,6 +104,15 @@ class Shade(Lane):
         return np.where(crown, to, away), colour, np.where(crown, PALM, what)
 
 
+class Haze(Lane):
+    """The road ends in haze, which looks alike everywhere."""
+
+    def cast(self, eye: np.ndarray, rays: np.ndarray, frame: int, *how, **more):
+        away, colour, what = super().cast(eye, rays, frame, *how, **more)
+        colour[what == WALL] = 140, 150, 160
+        return away, colour, what
+
+
 class Wood(Lane):
     """With a wood instead of the wall."""
 
@@ -660,6 +669,18 @@ def test_no_crack_opens_between_two_things_that_touch(monkeypatch, away, still, 
     assert np.abs((~inside).sum(0) - rows).max() <= 1
 
 
+@pytest.mark.parametrize(("away", "ends"), [(40, 40), (10, 16.1)])
+def test_no_ground_is_closer_than_what_is_seen_of_it_below(away, ends):
+    """From where it was measured, 18.75 m away, it goes on to what stands on it, unless that seems closer."""
+    row = np.arange(60)[:, None] * np.ones(80)
+    slope, stands, said = 0.004 * (10 - row[:, 0]), row < 20, np.full(row.shape, np.log(7), np.float32)
+    true = np.where(row < 30, np.nan, np.log(1.5 / np.maximum(-slope, 0.001))[:, None])
+    off, far = np.where(row < 30, np.log(18.75), true) - said, np.where(stands, np.log(away), said)
+    far = np.exp(said + lift._as_far_as(far, said, off, (row >= 20) & (row < 30), stands, true, slope, 0.25))
+    np.testing.assert_allclose(far[(20, 29), :], [[ends] * 80, [18.75] * 80], rtol=0.1)
+    assert far[20:30].min() > 16 and far[20:30].max() < 41
+
+
 def in_fog(away: np.ndarray) -> np.ndarray:
     """On the right everything further than 9 m fades, and the network takes it for near."""
     return np.where(np.arange(away.shape[1]) > 320, np.minimum(away, 9), away)
@@ -679,6 +700,24 @@ def test_everything_is_as_far_away_as_the_road_tells(small, far, thick):
         where = view.known & (named == kind) & (view.what == group)
         assert where.sum() > 500
         assert np.median(np.abs(view.far - true)[where]) < (0.01 if kind == ROAD else 0.15), kind
+
+
+def test_haze_is_as_far_away_as_the_road_that_ends_in_it(small):
+    """The network takes both for near, no frame tells more of the haze, and the road's end was not measured."""
+    lane = Haze()
+    given = filmed(lane, Frames(lane), lambda away, what: np.where(away < in_fog(away) + 0.1, away, 3))
+    x = np.arange(given.earth.height.shape[0]) * lidar.CELL + given.earth.low[0]
+    given.earth.away[x > 30] = 9
+    steady, _ = lift.steadied(given)
+    assert steady.thick
+    for frame in (3, 9):
+        view = lift.look(given, frame, steady)
+        true, _, what = lane.cast(view.ring.eye, view.ring.rays.reshape(-1, 3), frame)
+        true, what = (v.reshape(view.far.shape) for v in (true, what))
+        for kind, group in ((WALL, lift.BUILT), (ROAD, lift.GROUND)):
+            some = view.known & (what == kind) & (view.what == group) & (true > 35)
+            off = (view.far - np.log(np.where(some, true, 1)))[some]
+            assert some.sum() > 1000 and np.abs(np.median(off)) < 0.15 and np.quantile(off, 0.02) > -0.5
 
 
 def test_in_fog_a_lamp_takes_the_glow_around_it_along():
