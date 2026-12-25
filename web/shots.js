@@ -93,6 +93,9 @@ export class Shots {
   cost(view, { eye, ahead, at }) { return Math.hypot(eye[0] - view.eye[0], eye[1] - view.eye[1], eye[2] - view.eye[2]) + 4*Math.acos(Math.min(1, ahead[0]*view.ahead[0] + ahead[1]*view.ahead[1] + ahead[2]*view.ahead[2])) + .05*Math.abs(at - view.at) + view.less; }
   best(camera, count) { return this.views.map(view => [this.cost(view, camera), view]).sort((a, b) => a[0] - b[0]).slice(0, count); }
 
+  /** The frame closest to `at` whose picture from the driver's seat is there, or null. */
+  seen(at) { return this.held.reduce((best, { view }) => view && !view.less && (best === null || Math.abs(view.at - at) < Math.abs(best - at)) ? view.at : best, null); }
+
   /** The pictures to show to a camera, or none while they are not there yet. `later` are cameras that are to be expected. */
   near(camera, later) {
     const wanted = new Set(); this.wanted++;
@@ -100,7 +103,7 @@ export class Shots {
     for (const layer of this.held) if (wanted.delete(layer.view)) layer.used = this.wanted; wanted.forEach(view => this.ask(view));
     const held = this.held.map((h, layer) => ({ ...h, layer })).filter(h => h.view).map(h => ({ ...h, cost: this.cost(h.view, camera) })).sort((a, b) => a.cost - b.cost); if (!held.length) return null;
     const slots = held.slice(0, SLOTS), end = held[SLOTS]?.cost ?? Infinity, now = this.poses(camera.at), time = performance.now(), table = this.table.fill(0);
-    slots.forEach((slot, n) => { slot.age = ease(time - slot.since, 0, 200)*Math.min(1, (end - slot.cost)/(.2*slot.cost + .05)); if (time - slot.since < 200) this.changed(); });
+    slots.forEach((slot, n) => { slot.age = slot.cost < .02 ? 1 : ease(time - slot.since, 0, 200)*Math.min(1, (end - slot.cost)/(.2*slot.cost + .05)); if (time - slot.since < 200) this.changed(); });
     for (let row = 0; row < this.rows; row++) {
       // Which picture shows a thing as it looks from here: the one whose camera was closest to where this one is, as seen from the thing.
       const own = Number.isNaN(now[row*12]) ? null : from(now, row*12, camera.eye), costs = slots.map(({ view, poses, cost }) => !row ? cost : !own || Number.isNaN(poses[row*12]) ? Infinity : Math.hypot(...from(poses, row*12, view.eye).map((v, i) => v - own[i])) + .02*Math.abs(camera.at - view.at));

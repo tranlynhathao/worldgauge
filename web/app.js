@@ -53,7 +53,7 @@ async function start() {
   const folk = asked.filter(alive);   // everybody has their own clothes
   // Where the only figure is that of a neighbour, one of the two is missing.
   for (const o of asked) for (const [w, a] of Object.entries(o.asked)) a.either = a.state === 'unclear' && asked.find(n => n.id === a.rival)?.asked[w]?.state === 'drawn';
-  const state = { weather: null, at: 0, playing: false, pace: 1, mode: calm ? 'follow' : 'drive', pull: 5, look: 'picture', chosen: null, yaw: 0, tilt: 0, zoom: 1, side: 0, lean: 0, back: false, red: 1, keys: new Set() };   // `red` from 1 to 0: how much those who are missing look it
+  const state = { weather: null, at: 0, playing: false, pace: 1, mode: 'drive', pull: 5, look: 'picture', chosen: null, yaw: 0, tilt: 0, zoom: 1, side: 0, lean: 0, back: false, red: 1, keys: new Set() };   // `red` from 1 to 0: how much those who are missing look it
   scene.filmed(stage.lens, stage.size, Float32Array.from({ length: (stage.objects.length + 1)*KEYS.length*12 }, (_, n) => {   // from a thing to the camera at a key frame
     const row = n/KEYS.length/12 | 0, key = KEYS[(n/12 | 0) % KEYS.length], i = (n/4 | 0) % 3, k = n % 4, eye = pose(0, key), m = row ? pose(row, key) : [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     return m ? [0, 1, 2].reduce((sum, j) => sum + eye[4*j + i]*(m[4*j + k] - (k === 3 ? eye[4*j + 3] : 0)), 0) : 0;
@@ -410,9 +410,10 @@ async function start() {
 
   // ------------------------------------------------------------ another weather sweeps through the street
 
-  let turn = 0, coming = {};
+  let turn = 0, coming = {}, shot = false;   // `shot`: whether a picture of this weather has been shown
   async function change(weather) {
-    const mine = ++turn, wait = part => { $('wait').textContent = `Loading ${NAMES[weather].toLowerCase()}, ${Math.round(part*100)}%`; };
+    const mine = ++turn, first = !state.weather; if (first && !raw) coming = films(weather);
+    const wait = part => { $('wait').textContent = `Loading ${NAMES[weather].toLowerCase()}, ${Math.round(part*100)}%`; };
     try {
       if (!scene.streets.has(weather)) {
         const exact = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }, image = (end, options) => get(folder + weather + end, 'blob').then(blob => createImageBitmap(blob, options));
@@ -421,16 +422,16 @@ async function start() {
       }
     } catch (error) { console.error(error); if (mine === turn) $('wait').textContent = 'This weather could not be loaded.'; return; }
     $('wait').textContent = ''; if (weather === state.weather) return;
-    const from = state.weather; state.weather = weather; coming = raw ? {} : films(weather); wave = from && !calm ? { from, began: null, radius: 0, done: 0, middle: car().at } : null;
+    const from = state.weather; state.weather = weather; if (raw) coming = {}; else if (!first) coming = films(weather); shot = false; wave = from && !calm && state.mode !== 'drive' ? { from, began: null, radius: 0, done: 0, middle: car().at } : null;
     for (const name of [...scene.streets.keys()].slice(0, small ? -2 : -4)) if (name !== weather && name !== from) scene.remove(name);
     refresh(); const next = await video(weather); if (mine === turn) await show(next);
   }
 
   /** Fetches the films of a weather. `began` is kept once the first second is there, and `behind` once the camera can draw back. */
   function films(weather) {
-    const film = async (from, less, came) => { const file = `${weather}.${from}.film`; return street.has.includes(file) && shots.load(folder + file, less, came).catch(error => { console.warn(error); return false; }); }; shots.empty();
-    const began = new Promise(done => { film('inside', 0, (n, of) => { if (n === Math.min(of, 25)) done(); }).then(done); }), behind = began.then(() => film('behind', .1)); behind.then(() => weather === state.weather && film('around', .2)).then(survey);
-    return { began, behind };
+    const own = turn, film = async (from, less, came) => { const file = `${weather}.${from}.film`; return street.has.includes(file) && shots.load(folder + file, less, came).catch(error => { console.warn(error); return false; }); }; shots.empty();
+    const all = { some: street.has.includes(`${weather}.inside.film`) }, began = new Promise(done => { film('inside', 0, (n, of) => { if (n === Math.min(of, 25)) done(); }).then(fine => { all.some = fine; done(); }); }), behind = began.then(() => film('behind', .1)); behind.then(() => own === turn && film('around', .2)).then(survey);
+    return Object.assign(all, { began, behind });
   }
 
   /** Fetches the finer layer of a street, frame by frame: first the size of each, then the pictures. */
@@ -516,11 +517,7 @@ async function start() {
 
   table(); fit(); const first = wanted.get('weather'); await change(stage.weathers.includes(first) ? first : street.first ?? stage.weathers[0]);
   if (alone) { Object.assign(globalThis, { photograph, missing }); globalThis.looks = asked.map(o => { const frames = Object.values(o.asked).flatMap(a => a.looks.map(([frame]) => frame)); return [o.id, Math.min(...frames), Math.max(...frames)]; }); return; }
-  await Promise.race([coming.began, new Promise(done => setTimeout(done, 6000))]);
-  if (!calm) {   // what the car filmed, and then the camera draws back, unless somebody has taken over
-    let taken = false; for (const event of ['pointerdown', 'keydown', 'wheel', 'click', 'input']) addEventListener(event, () => { taken = true; }, { once: true, capture: true });
-    play(true); Promise.all([new Promise(done => setTimeout(done, 1800)), Promise.race([coming.behind, new Promise(done => setTimeout(done, 12000))])]).then(() => { if (!taken) { Object.assign(state, { mode: 'follow', pull: 1.2 }); refresh(); } });
-  }
+  if (coming.some) $('wait').textContent = 'Loading the video'; await coming.began; if (!calm) play(true);
   let before = performance.now(), slow = 0, quick = 0, still = 0, bare = 0, sorted = 0, owed = false, kept = null; going = true;
   requestAnimationFrame(function loop(time) {
     requestAnimationFrame(loop); const passed = time - before, seconds = clamp(passed/1000, 0, .1); before = time;
@@ -539,10 +536,12 @@ async function start() {
     }
     const red = state.back ? 0 : 1; if (state.red !== red) { state.red += (red - state.red)*(1 - Math.exp(-seconds*7)); if (calm || Math.abs(red - state.red) < .01) state.red = red; dirty = true; }
     if (wave) { wave.began ??= time; const t = (time - wave.began)/2600; wave.radius = 150*t*t*t + 14*t; wave.done = t; if (t >= 1) wave = null; dirty = true; }
+    // From the driver's seat the big picture is the video itself: it waits for its next frame, and nothing else takes its place.
+    const clock = state.at, goal = Math.round(Math.min(clock, last)), filmed = state.mode === 'drive' && !wave && coming.some, held = filmed ? shots.seen(goal) : null, waits = filmed && (held === null || !shot && Math.abs(held - goal) > 3); if (held !== null) state.at = held;
     const old = camera; camera = move(seconds); bounce(seconds);
     if (old && camera.eye.concat(camera.ahead).some((v, i) => Math.abs(v - old.eye.concat(old.ahead)[i]) > 2e-4)) dirty = true;
     // Once nothing moves any more, some more pictures are joined to a better one.
-    const names = wave ? [wave.from, state.weather] : [state.weather], moved = dirty; still = moved ? 0 : fresh ? Math.min(still, 24) : still + 1; if (still > 48) return; dirty = fresh = false;
+    const names = wave ? [wave.from, state.weather] : [state.weather], moved = dirty; still = moved ? 0 : fresh ? Math.min(still, 24) : still + 1; if (still > 48) { state.at = clock; return; } dirty = fresh = false;
     if (moved) { names.forEach(arrange); scene.moved(places(state.at)); owed = true; }
     // Where repaired pictures show everything, the Gaussians only tell how far away it is, and an order that is a little old will do.
     if (owed && (!moved || !scene.shot?.whole || time - sorted > 300)) { owed = false; sorted = time; late = !scene.order(names, camera); }
@@ -550,14 +549,16 @@ async function start() {
     bare = scene.shot?.whole ? 0 : bare + seconds; const street = scene.streets.get(state.weather);
     if (!small && street && !street.finest && bare > (state.pull < 2 ? 4 : .5)) { street.finest = true; sharpen(state.weather).catch(error => console.warn(error)); }
     // The pictures are shown as far as they were taken from close by, and elsewhere the street in 3D itself.
-    const shot = state.mode !== 'above' && !wave ? shots.near({ ...camera, at: state.at }, state.playing ? soon(small ? 4 : 7) : []) : null, want = shot ? 1 - smooth((shot.cost - 5)/6) : 0;
+    const many = state.playing ? small ? 4 : 7 : 0, seat = k => { const at = (goal + k)%(last + 1), m = pose(0, at); return { at, eye: [m[3], m[7], m[11]], ahead: camera.ahead }; };
+    const near = state.mode !== 'above' && !wave ? shots.near({ ...camera, at: state.at }, filmed ? Array.from({ length: many + 1 }, (_, k) => seat(k)) : soon(many)) : null, want = near ? 1 - smooth((near.cost - 5)/6) : 0;
+    if (waits) { state.at = clock; dirty = true; if (!shot) $('wait').textContent ||= 'Loading the video'; film(); return; } if (filmed && !shot) { shot = true; shots.shown = 1; $('wait').textContent = ''; }
     shots.shown += (want - shots.shown)*(1 - Math.exp(-seconds*8)); if (Math.abs(want - shots.shown) > .004) dirty = true; else shots.shown = want;
-    scene.shot = shot && shots.shown ? { ...shot, amount: shots.shown, whole: shots.shown === 1 && shot.cost < 1.2 && shots.covers(shot, camera, canvas, canvas.clientWidth < 700 ? .12 : 0) } : null;
+    scene.shot = near && shots.shown ? { ...near, amount: shots.shown, whole: shots.shown === 1 && near.cost < 1.2 && shots.covers(near, camera, canvas, canvas.clientWidth < 700 ? .12 : 0) } : null;
     const air = { ...AIR[state.weather] }; if (air.glow && scene.shot && view.away < 3) air.glow *= 1 - shots.shown;   // the video has its own
     const high = chart?.ready && (state.mode === 'above' || view.away > 18) ? 1 : 0; if (chart && chart.shown !== high) { chart.shown += (high - chart.shown)*(1 - Math.exp(-seconds*9)); if (Math.abs(high - chart.shown) < .01) chart.shown = high; dirty = true; }
     if (!chart?.shown || chart.shown < 1) { marks(); scene.draw(camera, state.weather, wave, state.look, { time: state.at/stage.rate, still: !moved, light: LIGHT[state.weather], ...air, ...(calm || state.mode === 'above') && { snow: false, rain: false } }); }
     if (chart?.shown) { plan(); chart.draw(camera, state.look, [scene.streets.get(state.weather), scene.streets.get(wave?.from)], wave, car().at, from => scene.drive(from, state.weather, scene.parked)); }
-    label(); measure(); film();
+    label(); measure(); state.at = clock; film();
     if (state.playing && state.at > last - 2 && !kept) { kept = $('end'); Object.assign(kept, { width: canvas.width, height: canvas.height }); kept.getContext('2d').drawImage(canvas, 0, 0); }   // the end fades into the beginning
   });
 }
