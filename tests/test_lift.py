@@ -174,16 +174,17 @@ def test_a_frame_from_above_shows_what_is_there(drive):
     assert hidden.sum() > 200 and alike(plate.picture, behind, hidden) > 22
 
 
-def test_what_was_painted_goes_on_in_the_light_of_each_frame(small):
+@pytest.mark.parametrize("before, now, kinds", [(1, 0.55, (ROAD, WALL)), (1.1, 1, (SKY,))])  # its blue is 253
+def test_what_was_painted_goes_on_in_the_light_of_each_frame(small, before, now, kinds):
     lane = Lane()
-    given = filmed(lane, Frames(lane, light=lambda frame: 0.55 if frame > 5 else 1))
+    given = filmed(lane, Frames(lane, light=lambda frame: now if frame > 5 else before))
     steady, looks = lift.steadied(given)
     memory = lift.Memory(given, looks)
     plate, one = (lift.above(memory, lift.look(given, f, steady), f) for f in (4, 8))
     plate = lift.finished(plate, painter=Flat())
-    seen, what = truth(lane, one, light=0.55)
+    seen, what = truth(lane, one, light=now)
     fine = inner(what) & ~one.front
-    for kind in (ROAD, WALL):  # a part of each is taken away, as if only the frame before showed it
+    for kind in kinds:  # a part of each is taken away, as if only the frame before showed it
         y, x = np.argwhere(fine & (what == kind)).mean(0).astype(int)
         hole = np.zeros(what.shape, bool)
         hole[y - 14 : y + 14, x - 40 : x + 40] = True

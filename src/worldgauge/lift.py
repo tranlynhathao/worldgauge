@@ -1074,7 +1074,7 @@ def _spots(
 
 def _log(colour: np.ndarray) -> np.ndarray:
     """Colours in the logarithm, where a light that is twice as strong adds the same to all of them."""
-    return np.log(np.maximum(colour, 0) + 8, dtype=np.float32)
+    return np.log(np.maximum(colour, 0, dtype=np.float32) + 8)
 
 
 def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np.ndarray:
