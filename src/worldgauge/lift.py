@@ -40,8 +40,7 @@ WINDOWS = 10  # `away.py` looks at so many parts of a video, each with a scale o
 RIM = 3  # pixels around a thing that still show some of it
 STEPS = np.arange(np.log(4), np.log(150), 0.2)  # distances as the network gives them, as logarithms
 EVERY = 8  # in one of so many frames a network paints what no frame shows, and the others take it from there
-MAP = 8  # pixels to one of the maps that say how far away everything is
-SMALL = 4  # and to one of the small pictures that a film carries below its own
+SMALL = 4  # pixels to one of the small pictures that a film carries below its own
 FADES = 0.25  # the slope over which a reflection on the road fades towards the camera
 THICK = 0.1  # the network misses a larger share of the road than this only in thick fog and where it mirrors
 
@@ -1075,7 +1074,7 @@ def _spots(
 
 def _log(colour: np.ndarray) -> np.ndarray:
     """Colours in the logarithm, where a light that is twice as strong adds the same to all of them."""
-    return np.log(np.maximum(colour, 0) + 8, dtype=np.float32)
+    return np.log(np.maximum(colour, 0, dtype=np.float32) + 8)
 
 
 def _light(off: np.ndarray, sure: np.ndarray, cells: _Spots, shape: tuple) -> np.ndarray:
@@ -1464,23 +1463,12 @@ class Shown:
     stood: np.ndarray  # the place of the camera, its right, up and ahead
     picture: np.ndarray
     small: np.ndarray  # four small pictures side by side
-    far: np.ndarray  # a map of the distances
-
-
-def coded(far: np.ndarray, sky: np.ndarray) -> np.ndarray:
-    """A map of the distances for the viewer: 1 to 254 for 1 m to 400 m in even steps of the logarithm, 255 for the
-    sky, 0 where the edge of something is."""
-    high, wide = far.shape[0] // MAP, far.shape[1] // MAP
-    cells, clear = (v[: high * MAP, : wide * MAP].reshape(high, MAP, wide, MAP) for v in (far, sky))
-    near, clear = np.exp(-cells), clear.mean((1, 3))
-    code = (1 - 254 * np.log(near.mean((1, 3))) / np.log(400)).round().clip(1, 254)
-    edge = (near.max((1, 3)) > 1.15 * near.min((1, 3)) + 0.001) | (clear > 0.1)
-    return np.where(clear > 0.9, 255, np.where(edge, 0, code)).astype(np.uint8)
 
 
 def strip(far: np.ndarray, kind: np.ndarray, told: np.ndarray) -> np.ndarray:
-    """What a picture shows, in small, as four pictures side by side: how far away it is, in the same steps as in a
-    map, how much of it is people, how much is vehicles, and how surely the video shows it at all."""
+    """What a picture shows, in small, as four pictures side by side: how far away it is, 1 to 254 for 1 m to 400 m
+    in even steps of the logarithm and 255 for the sky, how much of it is people, how much is vehicles, and how
+    surely the video shows it at all."""
 
     def share(v: np.ndarray) -> np.ndarray:
         return 255 * v.reshape(HIGH // SMALL, SMALL, WIDE // SMALL, SMALL).mean((1, 3))
@@ -1495,7 +1483,7 @@ def _shown(given: Given, frame: int, stand: Stand | Ring, up: float, picture, fa
     ahead = np.array([np.cos(stand.face), np.sin(stand.face), 0])
     place = stand.eye - given.scene.camera_pose(0)[:3, 3] + [0, 0, up]
     stood = np.concatenate([place, [ahead[1], -ahead[0], 0], [0, 0, 1], ahead])
-    return Shown(frame, stood, picture, strip(far, kind, told), coded(far, kind == SKY))
+    return Shown(frame, stood, picture, strip(far, kind, told))
 
 
 def lifted(
@@ -1530,11 +1518,10 @@ def write(
     """The pictures of both films, and what `rebuild/film.py` has to know about them."""
     from PIL import Image
 
-    views, maps = {}, {}
+    views = {}
     for name, top in {"inside": FILMED, "behind": ABOVE}.items():
         edges = [round(float(v), 5) for v in (SIDE, top, top - HIGH / FOCAL)]
-        views[name] = {"map": [WIDE // MAP, HIGH // MAP], "round": edges, "small": SMALL, "pictures": []}
-        maps[name] = []
+        views[name] = {"round": edges, "small": SMALL, "pictures": []}
         for folder in (out / name, out / "views" / name / "small"):
             folder.mkdir(parents=True, exist_ok=True)
     for pictures in lifted(given, painter, parts, frames):
@@ -1542,7 +1529,5 @@ def write(
             Image.fromarray(one.picture).save(out / name / f"{one.at:03}.jpg", quality=95, subsampling=0)
             Image.fromarray(one.small).save(out / "views" / name / "small" / f"{one.at:03}.png")
             views[name]["pictures"].append({"at": one.at, "stood": one.stood.round(5).tolist()})
-            maps[name].append(one.far)
     for name in views:
         (out / "views" / name / "views.json").write_text(json.dumps(views[name]))
-        np.stack(maps[name]).tofile(out / "views" / name / "far.bin")
