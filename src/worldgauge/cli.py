@@ -5,6 +5,7 @@ import csv
 import gzip
 import itertools
 import json
+import os
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -17,6 +18,7 @@ import numpy as np
 
 from worldgauge import (
     archive,
+    ask,
     check,
     cosmos,
     decoy,
@@ -31,6 +33,7 @@ from worldgauge import (
     readers,
     repair,
     road,
+    sheets,
     stage,
     street,
     tally,
@@ -273,9 +276,72 @@ def _tally(args: argparse.Namespace) -> None:
         args.out.write_text(result + "\n")
 
 
+def _stills(args: argparse.Namespace, store: cosmos.Store) -> Iterator[tuple]:
+    """Of every place in every video of the sample."""
+    cutouts = paste.load(args.cutouts) if args.cutouts else ()
+    videos = sorted(_wanted(args, store).items())
+    for (clip, chunk), some in itertools.groupby(videos, key=lambda item: (item[0].clip, item[0].chunk)):
+        scene = store.scene(clip, chunk)
+        where = sheets.places(scene, args.within, vehicles=args.vehicles, beside=bool(cutouts))
+        for video, path in some if where else ():
+            for place, picture in sheets.cut(path, scene, where, cutouts):
+                row = {"set": place.set, "clip": clip, "chunk": chunk, "weather": video.weather}
+                row |= {"object": place.object, "kind": place.kind, "metres": place.metres}
+                row |= {"height": place.height, "frames": place.frames}
+                yield f"{place.set}/{video}_{place.object.replace(':', '-')}.jpg", picture, row
+        print(f"{clip}_{chunk}: {len(where)} places", file=sys.stderr, flush=True)
+
+
+def _judged(args: argparse.Namespace, store: cosmos.Store) -> Iterator[tuple]:
+    """Of the looks that a person has judged."""
+    cases, answers = check.kept(_rows(args.cases)), {r["id"]: r["answer"] for r in _rows(args.answers)}
+    needed = {case.video for case in cases.values() if case.kind in check.PEOPLE}
+    entries = [e for e in archive.load_index(args.sample) if cosmos.Video.named(e.name) in needed]
+    for i, (numbers, picture) in enumerate(sheets.exam(cases, store, store.videos(entries))):
+        person = [answers[number] for number in numbers]
+        yield f"exam/{i:02}.jpg", picture, {"set": "exam", "cases": numbers, "person": person}
+
+
+def _sheets(args: argparse.Namespace) -> None:
+    """Pictures for a reader, and `key.jsonl`, which says what they show and is not for the reader."""
+    args.out.mkdir(parents=True, exist_ok=True)
+    with (args.out / "key.jsonl").open("w") as key:
+        for file, picture, row in (_judged if args.cases else _stills)(args, cosmos.Store(args.data)):
+            (args.out / file).parent.mkdir(exist_ok=True)
+            picture.save(args.out / file, quality=92, subsampling=0)
+            key.write(json.dumps({"file": file} | row) + "\n")
+
+
+def _ask(args: argparse.Namespace) -> None:
+    """Every sheet that this reader has not answered yet. Each answer is kept at once, so it can go on later."""
+    name, key = args.name or args.model, os.environ[args.key_from] if args.key_from else None
+    reader = ask.Reader(args.url, args.model, key=key, extra=args.extra)
+    rows = [(r.pop("file"), r) for r in _rows(args.sheets / "key.jsonl")]
+    before = _rows(args.out) if args.out.exists() else ()
+    had = {readers.which(r) for r in before if name in r["said"]}
+    left = [(file, r) for file, r in rows if readers.which(r) not in had]
+
+    def look(one: tuple[str, dict]) -> list[str] | None:
+        file, row = one
+        return reader((args.sheets / file).read_bytes(), vehicles=row["set"] == "vehicles")
+
+    without = 0
+    with ThreadPoolExecutor(args.at_once) as pool, args.out.open("a") as out:
+        for (_, row), words in zip(left, pool.map(look, left), strict=True):
+            if words:
+                out.write(json.dumps(row | {"said": {name: words}}) + "\n")
+                out.flush()
+            without += not words
+    print(f"{name}: {len(left) - without} sheets answered now, {len(rows) - len(left)} before", file=sys.stderr)
+    if without:
+        raise SystemExit(f"{without} sheets got no answer in the form that was asked for")
+
+
 def _readers(args: argparse.Namespace) -> None:
-    looked = list(_rows(args.looked))
-    if args.prompts:
+    looked = readers.together(r for path in args.looked for r in _rows(path))
+    if all("person" in r for r in looked):
+        said = readers.exam(looked)
+    elif args.prompts:
         with gzip.open(args.prompts, "rt", newline="") as lines:
             prompts = {(r["clip"], int(r["chunk"]), r["weather"]): r["people"] for r in csv.DictReader(lines)}
         said = readers.by_prompt(looked, prompts)
@@ -772,8 +838,42 @@ def main() -> None:
     sums.add_argument("--out", type=Path)
     sums.set_defaults(run=_tally)
 
+    stills = commands.add_parser("sheets", help="cut six stills of every place in the videos for a reader")
+    stills.add_argument("--sample", type=Path, required=True)
+    stills.add_argument("--within", type=float, default=30, help="how close people must be, in metres")
+    stills.add_argument("--vehicles", action="store_true", help="cars and trucks instead of people")
+    stills.add_argument(
+        "--cutouts", type=Path, help="also a free place beside everybody, empty and with one of these in it"
+    )
+    stills.add_argument(
+        "--cases", type=Path, help="instead, the people among the looks in `key.jsonl` from `cases`"
+    )
+    stills.add_argument("--answers", type=Path, help="and what a person said of those, for the reader's exam")
+    stills.add_argument("--clip", help="only this stretch of road; the start of its name is enough")
+    stills.add_argument("--chunk", type=int, choices=(0, 1))
+    stills.add_argument("--weather", choices=cosmos.WEATHERS)
+    stills.add_argument("--part", type=_part, default=(1, 1), help="only this share of the videos, like 1/4")
+    stills.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
+    stills.add_argument("--out", type=Path, required=True, help="a folder")
+    stills.set_defaults(run=_sheets)
+
+    model = commands.add_parser("ask", help="let a model that takes pictures look at the sheets")
+    model.add_argument("--sheets", type=Path, required=True, help="the output of `sheets`")
+    model.add_argument("--url", required=True, help="of an OpenAI-style server, like http://localhost:8000/v1")
+    model.add_argument("--model", required=True, help="its name there")
+    model.add_argument("--name", help="what to call this reader in the output, if not that")
+    model.add_argument(
+        "--key-from", metavar="VARIABLE", help="the environment variable that holds the key, if any"
+    )
+    model.add_argument(
+        "--extra", type=json.loads, help="JSON to put into each request, like '{\"temperature\": 0}'"
+    )
+    model.add_argument("--at-once", type=int, default=4, help="how many sheets it is shown at the same time")
+    model.add_argument("--out", type=Path, required=True, help="goes on where it stopped if it is there")
+    model.set_defaults(run=_ask)
+
     others = commands.add_parser("readers", help="count where readers of stills see nobody: needs scipy")
-    others.add_argument("--looked", type=Path, required=True, help="what they said of every still")
+    others.add_argument("--looked", type=Path, nargs="+", required=True, help="what they said of every still")
     others.add_argument("--prompts", type=Path, help="compare by what the prompt says of people, not by weather")
     others.set_defaults(run=_readers)
 

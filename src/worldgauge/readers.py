@@ -13,6 +13,7 @@ of the two counts.
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import copy
@@ -28,6 +29,37 @@ _SMALL = 40  # pixels: bad weather hides people below it more than others
 _FEWEST = 5  # drives: on fewer nothing is told
 
 Said = Mapping[str, Sequence[str]]  # by reader, its word for every still
+
+
+def which(row: Mapping) -> str:
+    """The sheet that a row is about, whoever has read it."""
+    return json.dumps({k: v for k, v in row.items() if k != "said"}, sort_keys=True)
+
+
+def together(rows: Iterable[Mapping]) -> list[dict]:
+    """The rows of several readers as one row for each sheet."""
+    out: dict[str, dict] = {}
+    for r in rows:
+        one = out.setdefault(which(r), {**r, "said": {}})
+        if twice := one["said"].keys() & r["said"].keys():
+            raise ValueError(f"{', '.join(sorted(twice))} said something twice about one sheet")
+        one["said"] |= r["said"]
+    return list(out.values())
+
+
+def exam(rows: Iterable[Mapping]) -> dict[str, dict]:
+    """How often each reader sees nobody where a person saw nobody, and somebody where they saw somebody, in the
+    place or right beside it. What one of the two is unsure of is left out; how often a reader is, is told."""
+    out: dict[str, dict] = {}
+    for r in rows:
+        for reader, words in r["said"].items():
+            its = out.setdefault(reader, {"nobody": [0, 0], "somebody": [0, 0], "unsure": 0})
+            for person, word in zip(r["person"], words, strict=True):
+                if person != "unsure" and word != "unsure":
+                    its["nobody" if person == "no" else "somebody"][0] += (person == "no") == (word == "no")
+                    its["nobody" if person == "no" else "somebody"][1] += 1
+                its["unsure"] += word == "unsure"
+    return out
 
 
 def _shares(said: Said) -> list[float]:

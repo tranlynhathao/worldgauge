@@ -59,7 +59,7 @@ def draw(cases: Sequence[Case], people: int, vehicles: int, twice: int, seed: in
     return first[: len(first) // 2] + [late[i] for i in rng.permutation(len(late))]
 
 
-def _window(outline: np.ndarray) -> tuple[int, int, int]:
+def window(outline: np.ndarray) -> tuple[int, int, int]:
     """Left, top and side of a square around the outline, with five times its height of the street."""
     left, top, right, bottom = outline
     side = int(np.clip(5 * max(bottom - top, (right - left) / 2), 160, HEIGHT))
@@ -82,7 +82,7 @@ def write(cases: Sequence[Case], store: cosmos.Store, videos: Mapping[cosmos.Vid
         for i in numbers:
             case = cases[i]
             outline = scene.look(case.frame)[case.object].outline
-            left, top, side = _window(outline)
+            left, top, side = window(outline)
             picture = Image.fromarray(pictures[case.frame][top : top + side, left : left + side])
             picture.save(out / "page" / "pictures" / f"{i:03}.jpg", quality=95, subsampling=0)
             box = (outline - (left, top, left, top)) / side

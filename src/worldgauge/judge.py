@@ -167,10 +167,13 @@ def _step(frames: Sequence[int]) -> int:
     return int(np.median(np.diff(frames))) if len(frames) > 1 else 1
 
 
-def _matches(thing: Object) -> frozenset[str]:
+def closed(thing: Object) -> bool:
     """Some riders sit in a cabin, and that looks like a small car."""
-    closed = thing.kind == "Rider" and thing.size[1] > 1.2
-    return MATCHES[thing.kind] | (_VEHICLES if closed else frozenset())
+    return thing.kind == "Rider" and thing.size[1] > 1.2
+
+
+def _matches(thing: Object) -> frozenset[str]:
+    return MATCHES[thing.kind] | (_VEHICLES if closed(thing) else frozenset())
 
 
 def agreement(a: np.ndarray, b: np.ndarray) -> float:
