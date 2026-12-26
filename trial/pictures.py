@@ -3,9 +3,9 @@
     python pictures.py places PEOPLE.jsonl VEHICLES.jsonl OUT
         from the labels alone: the six frames and outlines of everybody and every vehicle of the two lists, and of a place beside everybody (OUT/places.jsonl); who cannot be asked about, and why (OUT/without.jsonl)
     python pictures.py cut SAMPLE.csv[.gz] PLACES.jsonl CUTOUTS.png OUT [PART/PARTS]
-        a sheet for every place in every video of SAMPLE, and one more for every place beside somebody, with a faint person pasted in (the set `faint`); OUT/not-fetched.jsonl names the videos that could not be had
+        a sheet for every place in every video of SAMPLE, and one more for every place beside somebody, with a faint person pasted in (the set `faint`); OUT/not-fetched.jsonl names the videos that could not be had, and why
     python pictures.py number OUT FOLDER...
-        gives the sheets that `cut` made, in one part or in many, their numbers in random order, each of the four sets for itself
+        gives the sheets that `cut` made, in one part or in many, their numbers in random order, each of the four sets for itself; when a part was cut again because videos could not be had, give the folders of both runs, the first one first
     python pictures.py check CASES.jsonl OUT [vehicles]
         sheets of looks at people (or vehicles) that a person has already judged, six to a sheet
 
@@ -142,15 +142,24 @@ def listed(path):
     return wanted
 
 
-def fetched(store, entry):
-    """The file of one video, or None if it cannot be had."""
+def seen(store, entry, frames):
+    """The wanted frames of one video, or why they cannot be had after four tries. The file is deleted afterwards unless it was there before."""
+    file = DATA / "video" / Path(entry.name).name
+    had = file.exists()
     for again in (5, 30, 120, 0):
         try:
-            return next(iter(store.videos([entry], threads=1).values()))
-        except Exception as error:  # noqa: BLE001  (whatever the network says)
-            print("no video", entry.name, error, flush=True)
-            time.sleep(again)
-    return None
+            pictures = dict(detect.frames(next(iter(store.videos([entry], threads=1).values())), frames))
+            if pictures.keys() == frames:
+                return pictures, None
+            why = f"not in the file: frames {sorted(frames - pictures.keys())}"
+        except Exception as error:  # noqa: BLE001  (whatever the network or the decoder says)
+            why = f"{type(error).__name__}: {error}"
+        finally:
+            if not had:
+                file.unlink(missing_ok=True)
+        print("no video", entry.name, why, flush=True)
+        time.sleep(again)
+    return None, why
 
 
 @contextlib.contextmanager
@@ -208,8 +217,14 @@ def fainter(frame, shown, high, share):
     return (frame + share * difference).clip(0, 255).round().astype(np.uint8)
 
 
+def this_run():
+    """What tells one run of the cutting from another: GitHub's number of the run and the attempt, elsewhere the moment it began."""
+    number = os.environ.get("GITHUB_RUN_ID")
+    return f"{number}.{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}" if number else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def study(sample, where, cutouts, out, part=1, parts=1):
-    wanted, entries, store = defaultdict(list), defaultdict(list), cosmos.Store(DATA)
+    wanted, entries, store, run = defaultdict(list), defaultdict(list), cosmos.Store(DATA), this_run()
     for r in map(json.loads, Path(where).read_text().splitlines()):
         wanted[r["clip"], r["chunk"]].append(r)
     for e in videos(sample):
@@ -221,15 +236,13 @@ def study(sample, where, cutouts, out, part=1, parts=1):
     lent, mine = paste.load(Path(cutouts)), sorted(entries.items())[part - 1 :: parts]
     rows, missed = (out / "rows.jsonl").open("w"), (out / "not-fetched.jsonl").open("w")
     for number, ((clip, chunk), some) in enumerate(mine, 1):
-        had = {p.name for p in (DATA / "video").glob(f"{clip}_{chunk}_*.mp4")}
         with labels(store, clip):
-            scene = store.scene(clip, chunk)
+            scene, frames = store.scene(clip, chunk), {f for r in wanted[clip, chunk] for f in r["frames"]}
             for entry in some:
-                video, path = cosmos.Video.named(entry.name), fetched(store, entry)
-                if path is None:
-                    missed.write(json.dumps({"clip": clip, "chunk": chunk, "weather": video.weather}) + "\n")
+                video, (pictures, why) = cosmos.Video.named(entry.name), seen(store, entry, frames)
+                if pictures is None:
+                    missed.write(json.dumps({"clip": clip, "chunk": chunk, "weather": video.weather, "run": run, "why": why}) + "\n")
                     continue
-                pictures = dict(detect.frames(path, {f for r in wanted[clip, chunk] for f in r["frames"]}))
                 for r in wanted[clip, chunk]:
                     one = [(f, np.array(o)) for f, o in zip(r["frames"], r["outlines"], strict=True)]
                     shown = {r["set"]: pictures}
@@ -237,25 +250,34 @@ def study(sample, where, cutouts, out, part=1, parts=1):
                         high = float(np.median([o[3] - o[1] for _, o in one]))
                         rng = np.random.default_rng([0, *f"{clip}_{chunk}".encode(), *r["object"].encode()])
                         shown["faint"] = with_somebody(pictures, one, scene, r["object"], paste.alike(lent, "Sunny", high, rng))
-                    for kind, frames in shown.items():
+                    for kind, look in shown.items():
                         name = f"{kind}/{clip}_{chunk}_{video.weather}_{r['object'].replace(':', '-')}.jpg"
-                        cells = [cell(frames[f], outline, n + 1) for n, (f, outline) in enumerate(one)]
+                        cells = [cell(look[f], outline, n + 1) for n, (f, outline) in enumerate(one)]
                         sheet(cells).save(out / name, quality=92, subsampling=0)
                         what = {"clip": clip, "chunk": chunk, "weather": video.weather, "object": r["object"], "frames": r["frames"]}
                         rows.write(json.dumps({"set": kind, "file": name} | what) + "\n")
-                if path.name not in had:
-                    path.unlink()
         print(number, "of", len(mine), "stretches", flush=True)
 
 
 def number(out, *folders, seed=0):
-    """The order does not depend on how the work was split."""
-    rows = [json.loads(line) | {"from": folder} for folder in map(Path, folders) for line in (folder / "rows.jsonl").open()]
+    """The order does not depend on how the work was split. A part may be there twice (a second run for videos that could not be had): the first sheet counts, and a video is missing only if no run had it. The reason of every run is kept under the name of the run. A folder given twice, or two folders of one run that miss the same video, stop the program: they are one try, not two."""
+    rows, why = {}, defaultdict(dict)
+    if len({Path(folder).resolve() for folder in folders}) < len(folders):
+        raise SystemExit("a folder is given twice")
+    for folder in map(Path, folders):
+        for r in map(json.loads, (folder / "rows.jsonl").open()):
+            rows.setdefault(r["file"], r | {"from": folder})
+        for r in map(json.loads, (folder / "not-fetched.jsonl").open()):
+            reasons = why[r["clip"], r["chunk"], r["weather"]]
+            if r["run"] in reasons:
+                raise SystemExit(f"{folder}: run {r['run']} is there twice")
+            reasons[r["run"]] = r["why"]
+    rows = list(rows.values())
+    had = {(r["clip"], r["chunk"], r["weather"]) for r in rows}
     out.mkdir(parents=True, exist_ok=True)
-    (out / "not-fetched.jsonl").write_text("".join((Path(folder) / "not-fetched.jsonl").read_text() for folder in folders))
+    (out / "not-fetched.jsonl").write_text("".join(json.dumps(dict(zip(("clip", "chunk", "weather"), k, strict=True)) | {"why": why[k]}) + "\n" for k in sorted(why.keys() - had)))
     for kind in SETS:
         some = sorted((r for r in rows if r["set"] == kind), key=lambda r: (r["clip"], r["chunk"], r["weather"], r["object"]))
-        assert len({r["file"] for r in some}) == len(some), "a sheet twice"
         (out / kind / "sheets").mkdir(parents=True, exist_ok=True)
         with (out / kind / "key.jsonl").open("w") as key:
             for i, at in enumerate(np.random.default_rng(seed).permutation(len(some))):
