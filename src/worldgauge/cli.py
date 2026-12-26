@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import gzip
 import itertools
 import json
@@ -27,6 +28,7 @@ from worldgauge import (
     lift,
     overlap,
     paste,
+    readers,
     repair,
     road,
     stage,
@@ -269,6 +271,17 @@ def _tally(args: argparse.Namespace) -> None:
     print(result)
     if args.out:
         args.out.write_text(result + "\n")
+
+
+def _readers(args: argparse.Namespace) -> None:
+    looked = list(_rows(args.looked))
+    if args.prompts:
+        with gzip.open(args.prompts, "rt", newline="") as lines:
+            prompts = {(r["clip"], int(r["chunk"]), r["weather"]): r["people"] for r in csv.DictReader(lines)}
+        said = readers.by_prompt(looked, prompts)
+    else:
+        said = readers.by_weather(looked)
+    print(json.dumps(said, indent=2))
 
 
 def _overlap(args: argparse.Namespace) -> None:
@@ -758,6 +771,11 @@ def main() -> None:
     sums.add_argument("--looked", type=Path, help="what others saw at the same places, to compare with")
     sums.add_argument("--out", type=Path)
     sums.set_defaults(run=_tally)
+
+    others = commands.add_parser("readers", help="count where readers of stills see nobody: needs scipy")
+    others.add_argument("--looked", type=Path, required=True, help="what they said of every still")
+    others.add_argument("--prompts", type=Path, help="compare by what the prompt says of people, not by weather")
+    others.set_defaults(run=_readers)
 
     fit = commands.add_parser("overlap", help="score looks by a segmentation: needs torch, transformers, scipy")
     fit.add_argument("--cases", type=Path, required=True, help="`key.jsonl` from `cases`")
