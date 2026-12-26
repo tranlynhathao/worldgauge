@@ -394,8 +394,12 @@ def test_a_car_keeps_the_shadow_around_it(small):
         car, road = ndimage.binary_dilation(what == CAR, iterations=2), what == ROAD
         rim = ndimage.binary_dilation(car, iterations=4) & ~car & road & (there.mean(-1) < 50)
         assert rim.sum() > 60
-        lighter = np.log(one.picture[rim].mean(-1) + 8.0) - np.log(there[rim].mean(-1) + 8)
-        assert np.mean(lighter > 0.4) < 0.2
+        pictures = [one.picture]
+        if frame > 3:  # as in the film, where the first of these frames is also a plate for the others
+            pictures.append(next(lift.lifted(given, Flat(), frames=(frame,)))["behind"].picture)
+        for picture in pictures:
+            lighter = np.log(picture[rim].mean(-1) + 8.0) - np.log(there[rim].mean(-1) + 8)
+            assert np.mean(lighter > 0.4) < 0.2
 
 
 def test_the_light_around_a_car_fades_where_the_frame_ends():
@@ -403,7 +407,7 @@ def test_the_light_around_a_car_fades_where_the_frame_ends():
     shape, pixels = (80, 120), spots((320, 480))
     road, lit = np.full((len(pixels.y), 3), 100, np.float32), np.array([0.8, 0.4, 0.4], np.float32)
     shows = ((pixels.y >= 84) & (pixels.y < 100) & (pixels.x < 240)).astype(np.float32)
-    out = lift._shaded(road, road * lit, shows, np.zeros(shape, np.float32), pixels, shape)
+    out = lift._lit(road, lift._shaded(road, road * lit, shows, np.zeros(shape), pixels, shape), pixels)
     change = (lift._log(out) - lift._log(road)).reshape(320, 480, 3)
     there, fades = lift._log(100 * lit) - lift._log(np.float32(100)), lift.FADE * lift.FOCAL
     begins = 3 * lift.COARSE  # so far the road that the frame shows is smoothed
@@ -421,7 +425,8 @@ def test_a_line_on_the_road_is_no_light():
     road = np.full((len(pixels.y), 3), 100, np.float32)
     line, shows = np.abs(pixels.x - 200) < 0.015 * lift.FOCAL, (pixels.y < 100).astype(np.float32)
     mine = np.where(line, 180, 70)[:, None] * np.ones(3, np.float32)
-    out = lift._shaded(road, mine, shows, np.zeros(shape, np.float32), pixels, shape).reshape(320, 480, 3)
+    out = lift._lit(road, lift._shaded(road, mine, shows, np.zeros(shape), pixels, shape), pixels)
+    out = out.reshape(320, 480, 3)
     assert np.abs(out[104] - 70).max() < 0.15 * (180 - 70)
 
 
@@ -435,7 +440,8 @@ def test_it_is_dark_under_a_car_that_the_frame_cuts_off():
     assert under[:20].max() == 0 and under[30, 20:60].min() > 0.95 and under[30 + int(2 * wide) :].max() < 0.05
     assert not lift._under(np.full(shape, -np.inf, np.float32), far).any()
     road = np.full((len(pixels.y), 3), 100, np.float32)
-    out = lift._shaded(road, road, np.zeros(len(road), np.float32), under, pixels, shape).reshape(320, 480, 3)
+    out = lift._lit(road, lift._shaded(road, road, np.zeros(len(road)), under, pixels, shape), pixels)
+    out = out.reshape(320, 480, 3)
     assert out[121, 160].max() < 65 and out[60, 160].min() > 99
     assert np.abs(np.diff(out[121:, 160, 0])).max() < 60 / wide / lift.COARSE
 
