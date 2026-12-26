@@ -37,7 +37,7 @@ What to keep in mind: one person judged the pictures, and gave the same answer t
 ```sh
 cd measurements/people
 uv run worldgauge judge --found found.jsonl.gz --confirmed confirmed.jsonl.gz --out judged.jsonl
-uv run worldgauge tally --judged judged.jsonl
+uv run worldgauge tally --judged judged.jsonl --looked looked.jsonl.gz
 uv run worldgauge trust --judged findings.jsonl.gz --cases cases.jsonl --answers answers.jsonl --witness witness.jsonl.gz
 ```
 
@@ -57,6 +57,7 @@ A judge that errs now and then is of use only to those who know how often. World
 | 725 people pasted into the 79 places where somebody is missing | see them | saw **98 %**, and in every place at least three quarters |
 | Those 79 people, and 5 who may be missing, put back into the videos | find them | found 81 of the 84 (**96 %**) |
 | 200 looks that a person judged without knowing its answer | say the same | did in 143 of 152 (**94 %**), and in 36 it could not tell |
+| 89 people in all seven weathers (623 places), looked at by two other models that do not know its answer | agree with them where it decides | where it says missing (260 places) they see nobody in **89 %** and **87 %**, where it says drawn (226) they see somebody in **92 %** and **96 %** |
 
 **Made-up people.** Each is one of the scene's own road users, up to 8 m further along their way or 3 m beside it, where the scene has nobody. The judge does not know which labels are made up, and nobody told Cosmos to draw these, so whoever it finds for one is a mistake. Proteomics counts its false matches this way ([Elias and Gygi, 2007](https://doi.org/10.1038/nmeth1019)).
 
@@ -64,9 +65,11 @@ A judge that errs now and then is of use only to those who know how often. World
 
 **People put back.** This is the whole way round. The missing people walk and ride through the videos as the viewer's *Put them back* draws them, in the light and the haze of the street and behind what stands in front of them. Both models look at these videos as they looked at the originals, and the judge follows and pairs what they find by the same rules. Three people are still not found: one stands in thick fog, one rides along behind a tree, and one is a child in a rain so blurred that only the detector sees them. Of the 182 verdicts on everybody else in these videos 8 changed as well: figures and labels are paired anew when there are more of them, and a few verdicts are close calls.
 
-**A person's answers.** The looks were drawn at random from all 140 videos, and in 12 of them the person was not sure. The other tests are on the 21 videos in the viewer.
+**A person's answers.** The looks were drawn at random from all 140 videos, and in 12 of them the person was not sure. The tests with people who are not real are on the 21 videos in the viewer.
 
-All of these are about the judge and not about Cosmos. The people who are pasted are ones that both models had been sure of, so somebody whom Cosmos draws badly is harder to see than they are. And how far a figure may stand from its place was settled with the made-up people of these same videos, and with the person's answers known, so in other videos the judge may err more often.
+**Two other readers.** Claude Sonnet 5.6 and GPT-6.2-sol got six stills of each place in these 140 videos, with the corners of the outline marked. Of each still they said whether somebody is inside the outline, right beside it or not there, or that they cannot tell. A reader sees nobody at a place if at least three quarters of the stills it is sure of are empty. Somebody right beside the outline counts as somebody. If only the inside counts, it is 96 and 97 % for missing and 84 and 82 % for drawn. In the other 137 places the judge cannot tell either, or somebody is there at times. The sharpest test is the 24 people who are missing in one weather and drawn in another. Where the judge misses them, the readers see nobody in 56 and 58 of 71 places, and where it says drawn, they see somebody in 50 and 57 of 59. They also point the same way about the weather: in rain, in snow and at night the share of stills in which they see nobody is 12 points higher than in the morning and in the sun (4 to 20). That is the mean of the two, 10 for one alone and 13 for the other.
+
+All of these are about the judge and not about Cosmos. The people who are pasted are ones that both models had been sure of, so somebody whom Cosmos draws badly is harder to see than they are. And how far a figure may stand from its place was settled with the made-up people of these same videos, and with the person's answers known, so in other videos the judge may err more often. How the two readers are asked was chosen with those answers as well.
 
 ## Use
 
