@@ -106,7 +106,7 @@ def _own(args: argparse.Namespace) -> dict[cosmos.Video, Path]:
             of = file.streams.video[0].codec_context
             size = of.width, of.height
         if size != (WIDTH, HEIGHT):
-            raise SystemExit(f"{path}: {size[0]} x {size[1]} pixels, and the scene has {WIDTH} x {HEIGHT}")
+            raise SystemExit(f"{path}: {size[0]} x {size[1]} pixels, scale the whole view to {WIDTH} x {HEIGHT}")
         out |= {video: path} if args.weather in (None, video.weather) else {}
     if not out:
         raise SystemExit(f"no such videos in {args.videos}")
@@ -350,16 +350,18 @@ def _ask(args: argparse.Namespace) -> None:
         file, row = one
         return reader((args.sheets / file).read_bytes(), vehicles=row["set"] == "vehicles")
 
-    without = 0
+    without = []
     with ThreadPoolExecutor(args.at_once) as pool, args.out.open("a") as out:
-        for (_, row), words in zip(left, pool.map(look, left), strict=True):
+        for (file, row), words in zip(left, pool.map(look, left), strict=True):
             if words:
                 out.write(json.dumps(row | {"said": {name: words}}) + "\n")
                 out.flush()
-            without += not words
-    print(f"{name}: {len(left) - without} sheets answered now, {len(rows) - len(left)} before", file=sys.stderr)
+            else:
+                without.append(file)
+    answered = len(left) - len(without)
+    print(f"{name}: {answered} sheets answered now, {len(rows) - len(left)} before", file=sys.stderr)
     if without:
-        raise SystemExit(f"{without} sheets got no answer in the form that was asked for")
+        raise SystemExit("no answer in the form asked for to\n" + "\n".join(without))
 
 
 def _readers(args: argparse.Namespace) -> None:

@@ -186,7 +186,7 @@ def test_videos_made_elsewhere_are_known_by_their_names(tmp_path):
     assert wanted() == names and wanted(part=(2, 2)) == names[1:2]
     assert wanted(clip="a_1", chunk=0) == wanted(weather="Snowy") == names[:1]
     film(tmp_path / "c_5_6_0_small.mp4", 832, 480)
-    with pytest.raises(SystemExit, match="832 x 480 pixels, and the scene has 1280 x 704"):
+    with pytest.raises(SystemExit, match="832 x 480 pixels, scale the whole view to 1280 x 704"):
         wanted()
     assert wanted(clip="a") == names[:2]
     film(tmp_path / "snow.mp4", 1280, 704)

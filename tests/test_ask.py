@@ -36,8 +36,7 @@ class Server(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        [message] = body["messages"]
-        text, picture = message["content"]
+        text, picture = body["messages"][0]["content"]
         sheet = base64.b64decode(picture["image_url"]["url"].removeprefix("data:image/jpeg;base64,"))
         with self.server.lock:
             before = sum(s == sheet for s, *_ in self.server.asked)
@@ -105,7 +104,13 @@ def test_the_model_gets_the_sheet_and_the_question_and_nothing_else(serve):
 def test_it_is_asked_again_when_the_reply_has_another_form(serve):
     server = serve(lambda sheet, before: (200, "I see nobody." if before < 2 else "no no no no no no"))
     assert ask.Reader(server.url, "m")(b"picture") == ["no"] * 6
-    assert len(server.asked) == 3
+    talks = [body["messages"] for _, _, _, body, _ in server.asked]
+    assert [[m["role"] for m in talk] for talk in talks] == [
+        ["user"],
+        ["user", "assistant", "user"],
+        ["user", "assistant", "user", "assistant", "user"],
+    ]
+    assert talks[1][1]["content"] == "I see nobody." and all(word in talks[1][2]["content"] for word in ask.WORDS)
     never = serve(lambda sheet, before: (200, "I see nobody."))
     assert ask.Reader(never.url, "m")(b"picture") is None
     assert len(never.asked) == 3
@@ -137,7 +142,7 @@ def test_the_command_goes_on_where_it_stopped_and_several_readers_are_joined(ser
         cli.main()
 
     first = serve(lambda sheet, before: (200, "no idea" if sheet == b"people/3.jpg" else "no no no no no no"))
-    with pytest.raises(SystemExit, match="1 sheets got no answer"):
+    with pytest.raises(SystemExit, match=r"no answer in the form asked for to\npeople/3\.jpg$"):
         run(first.url, "one")
     again = serve(lambda sheet, before: (200, "yes yes yes yes yes yes"))
     run(again.url, "one")

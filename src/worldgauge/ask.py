@@ -32,6 +32,10 @@ unsure   you cannot tell.
 Answer with one line and nothing else: the six answers in the order of the cells, separated by spaces. Example:
 no no beside yes no unsure
 """
+_AGAIN = (
+    "That is not the form asked for. Answer with one line and nothing else: six words separated by spaces, one "
+    "for each cell in their order, and each of them yes, beside, no or unsure."
+)
 _PEOPLE = {
     "size": "a standing person",
     "there": "somebody is there",
@@ -94,14 +98,18 @@ class Reader:
             {"type": "text", "text": question(vehicles=vehicles)},
             {"type": "image_url", "image_url": {"url": picture}},
         ]
-        asked = {"model": self.model, "messages": [{"role": "user", "content": content}]} | self.extra
+        talk = [{"role": "user", "content": content}]
         for _ in range(_TRIES):
+            asked = {"model": self.model, "messages": talk} | self.extra
             reply = self._http.request(
                 "POST", f"{self.url}/chat/completions", json=asked, headers=self._headers, redirect=False
             )
             if reply.status != 200:
                 why = reply.data[:300].decode(errors="replace")
                 raise OSError(f"{self.url}: the server answered {reply.status}: {why}")
-            if words := told(reply.json()["choices"][0]["message"]["content"] or ""):
+            said = reply.json()["choices"][0]["message"]["content"] or ""
+            if words := told(said):
                 return words
+            if said:  # many models say the same again to the same question
+                talk += [{"role": "assistant", "content": said[-300:]}, {"role": "user", "content": _AGAIN}]
         return None
