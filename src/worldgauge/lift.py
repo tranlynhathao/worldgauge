@@ -1594,6 +1594,7 @@ AGO = (*range(1, 11), 12, 14, 16, 18, 21, 24, 28, 32, 37, 43, 50, 58, 67, 77, 88
 FURTHER = (2.5, 5.0, 8.0, 11.0, 15.0)  # metres along the road where it looks the same
 SEAM = 16  # pixels over which what the frame shows goes over into what others show
 SHADE = 0.9  # metres beside a car in which its shadow lies, and the light of its lamps
+FADE = 0.07  # radians over which that goes on where the frame does not show the road
 OFTEN = 7  # so many frames say what a place usually looks like
 BLOCK = 12  # cells of a small picture on a side, over which the light of the ground is one
 SLOPES = (0.0016, 0.004, 0.004, 0.004)  # by which the bounds of light and of colour may change from cell to cell
@@ -1897,10 +1898,9 @@ def _gathered(
 ):
     """The colours that other frames show at the places of some pixels, the closest in time in front, and how
     surely they do. Each is made lighter or darker to go on from what is `known` already: for every cell the
-    logarithms, how surely, and how much that says about the light there, first of the frame itself. What passes,
-    like a shadow, does not count where most frames show the place without it. With `metres` the road is looked at
-    so far on instead."""
-    given, (light, sure), trust = memory.given, (v.copy() for v in known[:2]), known[2]
+    logarithms and how surely, first of the frame itself. What passes, like a shadow, does not count where most
+    frames show the place without it. With `metres` the road is looked at so far on instead."""
+    given, (light, sure) = memory.given, (v.copy() for v in known)
     order = [f for k in AGO for f in (frame - k, frame + k) if f in memory.frames]
     spot, exact = cells.place, pixels.place
     if metres:
@@ -1914,7 +1914,7 @@ def _gathered(
         return np.nan_to_num(colour - mirrored)
 
     # First in small: every frame with its light changed, until every place was seen a few times.
-    bounds = _around(*known[:2], cells, shape)
+    bounds = _around(*known, cells, shape)
     found, times, wanted = [], np.zeros(len(cells.y), np.float32), 1 if metres else OFTEN
     for f in ([frame] if metres else []) + order:
         if (times < wanted).mean() < 0.01 or len(found) == 5 * OFTEN:
@@ -1924,7 +1924,7 @@ def _gathered(
         if not len(some) or (shows * (times < wanted)).max() < 0.02:
             continue
         theirs = _log(seen_by(f, memory.small[f], cells.of(some), spot[some]))
-        off, own = light[some] - theirs, trust[some] * shows[some]
+        off, own = light[some] - theirs, known[1][some] * shows[some]
         more = _light(off, sure[some] * shows[some], cells.of(some), shape, own)
         more = _within(theirs, more, bounds[:, some])
         now = shows[some, None] * (1 - sure[some, None])
@@ -1979,8 +1979,7 @@ def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: t
     What most of several places show counts, so that a line goes on, and a crossing is not seen twice."""
     light, sure = known
     light = np.where(sure[:, None] > 0.5, light, _goes_on(light, sure, cells, shape))
-    all_, sure = [], np.maximum(sure, 0.3)
-    known = light, sure, sure
+    all_, known = [], (light, np.maximum(sure, 0.3))
     for metres in FURTHER:
         colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, known, metres)
         small = np.full(shape, np.nan)
@@ -1999,25 +1998,44 @@ def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: t
     return total / np.maximum(most, 1e-9)[:, None], best
 
 
+def _under(cars: np.ndarray, far: np.ndarray) -> np.ndarray:
+    """How dark it is in a small picture from above on the ground under the cars and right beside them, from 0 to
+    1. `cars` holds the logarithm of the distance of a car, where one is, and `far` that of the ground."""
+    from scipy import ndimage
+
+    if not np.isfinite(cars).any():
+        return np.zeros(cars.shape, np.float32)
+    away, at = ndimage.distance_transform_edt(~np.isfinite(cars), return_indices=True)
+    their = cars[tuple(at)]  # the shadow is as wide in the picture as it is deep, seen at a slant
+    wide = 0.4 * SHADE * FOCAL / COARSE / np.exp(their)
+    return np.where(far < their + STEP, np.exp(-((away / np.maximum(wide, 2)) ** 2)), 0).astype(np.float32)
+
+
 def _shaded(
     colour: np.ndarray, mine: np.ndarray, much: np.ndarray, under: np.ndarray, pixels: _Spots, shape: tuple
 ) -> np.ndarray:
-    """The road as others show it, in the shadow that a car or somebody casts on it in this frame. `much` tells of
-    every pixel how surely the frame shows the road there itself (`mine`), next to a gap and close to what moves.
-    As much as the road is darker there, it gets darker in the gap beside it, as far as that is in the shadow too
-    (`under`)."""
+    """The road as others show it, in the light that it has in this frame around what moves: in the shadow of a
+    car, or red from its lamps. `much` tells of every pixel how surely the frame shows the road there itself
+    (`mine`), beside a gap and close to what moves. By as much as it differs there, the road in the gap does too,
+    less and less further on. Where a car goes down to the end of what the frame shows, nothing tells of the road
+    below it, but that it is dark there (`under`, in a small picture)."""
     from scipy import ndimage
 
     some = np.flatnonzero(much > 0.05)
-    if not len(some):
-        return colour
-    darker = (_log(mine[some]) - _log(colour[some])).mean(1)
+    off = (_log(mine[some]) - _log(colour[some])).clip(-1.8, 0.8)
     at = pixels.y[some] // COARSE * shape[1] + pixels.x[some] // COARSE
-    sums = (np.bincount(at, w, shape[0] * shape[1]).reshape(shape) for w in (darker * much[some], much[some]))
-    total, count = (ndimage.gaussian_filter(np.float32(v), 1) for v in sums)
-    known = _nearest(count > 0.5)
-    by = ndimage.gaussian_filter(np.minimum(total / np.maximum(count, 0.5), 0)[known], 1)
-    return np.exp(_log(colour) + (_finer(by, pixels) * under * pixels.lies)[:, None]) - 8
+    sums = [np.bincount(at, w, shape[0] * shape[1]) for w in (*(off * much[some, None]).T, much[some])]
+    small = ndimage.gaussian_filter(np.float32(sums).reshape(4, *shape), (0, 1.5, 1.5))
+    known, by = small[3] > 0.5, np.zeros((*shape, 3), np.float32)
+    share = np.zeros((*shape, 1), np.float32)
+    if known.any():
+        mean = np.where(known, small[:3] / np.maximum(small[3], 0.5), 0).transpose(1, 2, 0)
+        away = ndimage.distance_transform_edt(~known) * COARSE / FOCAL
+        share = np.exp(-((away / FADE) ** 2)).astype(np.float32)[..., None]
+        by = spread(mean, known[..., None].astype(np.float32)) * share
+    dark = np.quantile(off.mean(1), 0.1).clip(-1, -0.3) if len(some) > 200 else -0.6
+    by += (1 - share) * under[..., None] * np.float32(dark)
+    return np.exp(_log(colour) + _finer(by, pixels) * pixels.lies[:, None]) - 8
 
 
 def _mirrored(memory: Memory, frame: int, gap: np.ndarray) -> np.ndarray:
@@ -2191,10 +2209,9 @@ def above(
     here = _log(sums / np.maximum(count, 1) - shine[cells.y, cells.x] * cells.lies[:, None])
     # The shadow of a car belongs to it: beside one, what the frame shows says nothing about the light of the road.
     there, small = count[:, 0] / COARSE**2, memory.looks[frame]
-    trust, mine = there.copy(), np.flatnonzero(there)
-    free = _free(small)
-    trust[mine] *= _sample(free, *seen(small.ring, cells.place[mine])[:2])
-    colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, (here, there, trust))
+    free, mine = _free(small), np.flatnonzero(there)
+    there[mine] *= _sample(free, *seen(small.ring, cells.place[mine])[:2])
+    colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, (here, there))
     tells = band[pixels.y, pixels.x]
     hidden = (much < 0.95) & pixels.lies & ~tells
     if hidden.sum() > 200:  # the road that no frame ever shows
@@ -2203,8 +2220,7 @@ def above(
         few = cells.lies & (cells.y * COARSE > first - 2 * BLOCK * COARSE)
         mine, nobody = cells.of(few), np.zeros(shape, bool)
         nobody[mine.y, mine.x] = sure[few] < 0.5  # around there the one goes over into the other
-        so_far = light[few], (sure - there + trust)[few]
-        again, sure = _further(memory, frame, mine, pixels.of(some), shape, so_far)
+        again, sure = _further(memory, frame, mine, pixels.of(some), shape, (light[few], sure[few]))
         inside = (ndimage.distance_transform_edt(~nobody) / 8).clip(0, 1).astype(np.float32)
         much[some] *= 1 - (1 - _finer(inside, pixels.of(some))) * sure
         colour[some], much[some] = _over(colour[some], much[some], again, sure)
@@ -2214,14 +2230,12 @@ def above(
     share = np.where(tells, np.maximum(share, 1 - much), 0)[:, None]
     shine = _finer(shine, pixels) * pixels.lies[:, None]
     mine = own[pixels.y, pixels.x]
-    moves = _moves(small)
-    if moves.any() and not whole:  # there it is about the road without the car and its shadow
-        under = (1.5 - ndimage.distance_transform_edt(~moves) / 2).clip(0, 1).astype(np.float32)
-        near, under = (_sample(v, *seen(small.ring, pixels.place)[:2]) for v in (1 - free, under))
-        fades = (1 - ndimage.distance_transform_edt(gap)[pixels.y, pixels.x] / SEAM).clip(0, 1)
+    if not whole and (free < 1).any():  # else it is about the road without the car and its shadow
+        near = 1 - _sample(free, *seen(small.ring, pixels.place)[:2])
         shows = tells & pixels.lies & (beside[pixels.y, pixels.x] > 2)
-        hides = np.maximum(under, near * fades)
-        colour = _shaded(colour, mine - shine, np.where(shows, near * much, 0), hides, pixels, shape)
+        cars = np.where(front & (view.what[i, j] == VEHICLE), close, -np.inf)
+        under = _under(cars.reshape(shape[0], COARSE, shape[1], COARSE).max((1, 3)), behind)
+        colour = _shaded(colour, mine - shine, np.where(shows, near * much, 0), under, pixels, shape)
     out, sure = own.copy(), np.where(gap, 0, 1).astype(np.float32)
     out[pixels.y, pixels.x] = mine * share + (colour + shine) * (1 - share)
     sure[pixels.y, pixels.x] = np.where(tells, 1, much)
