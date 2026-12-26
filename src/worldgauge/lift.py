@@ -1450,6 +1450,21 @@ def raised(view: Look, up: float = LIFT, top: float = ABOVE) -> tuple[np.ndarray
 # ------------------------------------------------------------------------------------- what other frames show
 
 
+def _free(view: Look) -> np.ndarray:
+    """How far everything in a small picture is from the cars and people that move: 0 for them and for all that
+    their shadow or their lamps may reach, 1 a little further away."""
+    from scipy import ndimage
+
+    parked = np.isin(view.thing, [*view.still]) if view.still else np.zeros(view.what.shape, bool)
+    moves = np.isin(view.what, (PERSON, VEHICLE)) & ~parked
+    if not moves.any():
+        return np.ones(moves.shape, np.float32)
+    away, at = ndimage.distance_transform_edt(~moves, return_indices=True)
+    shade = np.where(view.what[tuple(at)] == VEHICLE, SHADE, 0.35) * FOCAL / COARSE
+    shade = np.maximum(shade / np.exp(view.far[tuple(at)]), 3)
+    return ((away / shade - 1) * 3).clip(0, 1).astype(np.float32)
+
+
 @dataclass
 class Memory:
     """What every frame shows, in small pictures: how far away it is, and how surely it is the ground or something
@@ -1489,11 +1504,7 @@ class Memory:
         from scipy import ndimage
 
         parked = np.isin(view.thing, [*view.still]) if view.still else np.zeros(view.what.shape, bool)
-        moves = np.isin(view.what, (PERSON, VEHICLE)) & ~parked
-        away, at = ndimage.distance_transform_edt(~moves, return_indices=True)
-        shade = np.where(view.what[tuple(at)] == VEHICLE, SHADE, 0.35) * FOCAL / COARSE
-        shade /= np.exp(view.far[tuple(at)])
-        clear = view.known & ~moves & ~over & ((away > np.maximum(shade, 3)) if moves.any() else True)
+        clear = view.known & ~over & (_free(view) > 0)
         out, stands = [], np.isin(view.what, (TREE, BUILT, SKY)) | parked
         for mine, rim in (view.what == GROUND, 0), (stands, 2):  # the sky has the rim of a sign in it
             deep = ndimage.distance_transform_edt(np.pad(clear & mine, 1))[1:-1, 1:-1]
@@ -1866,9 +1877,10 @@ def _gathered(
 ):
     """The colours that other frames show at the places of some pixels, the closest in time in front, and how
     surely they do. Each is made lighter or darker to go on from what is `known` already: for every cell the
-    logarithms and how surely, first of the frame itself. What passes, like a shadow, does not count where most
-    frames show the place without it. With `metres` the road is looked at so far on instead."""
-    given, (light, sure) = memory.given, (v.copy() for v in known)
+    logarithms, how surely, and how much that says about the light there, first of the frame itself. What passes,
+    like a shadow, does not count where most frames show the place without it. With `metres` the road is looked at
+    so far on instead."""
+    given, (light, sure), trust = memory.given, (v.copy() for v in known[:2]), known[2]
     order = [f for k in AGO for f in (frame - k, frame + k) if f in memory.frames]
     spot, exact = cells.place, pixels.place
     if metres:
@@ -1881,10 +1893,8 @@ def _gathered(
         mirrored = _sample(memory.lights[f].astype(np.float32), x, y) * spots.lies[:, None]
         return np.nan_to_num(colour - mirrored)
 
-    # First in small: every frame with its light changed, until every place was seen a few times. The shadow of a
-    # car belongs to it: beside one, what the frame shows itself says nothing about the light of the road.
-    mine = known[1] * memory.shows(frame, cells.place, ~cells.lies)
-    bounds = _around(*known, cells, shape)
+    # First in small: every frame with its light changed, until every place was seen a few times.
+    bounds = _around(*known[:2], cells, shape)
     found, times, wanted = [], np.zeros(len(cells.y), np.float32), 1 if metres else OFTEN
     for f in ([frame] if metres else []) + order:
         if (times < wanted).mean() < 0.01 or len(found) == 5 * OFTEN:
@@ -1894,7 +1904,7 @@ def _gathered(
         if not len(some) or (shows * (times < wanted)).max() < 0.02:
             continue
         theirs = _log(seen_by(f, memory.small[f], cells.of(some), spot[some]))
-        off, own = light[some] - theirs, mine[some] * shows[some]
+        off, own = light[some] - theirs, trust[some] * shows[some]
         more = _light(off, sure[some] * shows[some], cells.of(some), shape, own)
         more = _within(theirs, more, bounds[:, some])
         now = shows[some, None] * (1 - sure[some, None])
@@ -1949,7 +1959,8 @@ def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: t
     What most of several places show counts, so that a line goes on, and a crossing is not seen twice."""
     light, sure = known
     light = np.where(sure[:, None] > 0.5, light, _goes_on(light, sure, cells, shape))
-    all_, known = [], (light, np.maximum(sure, 0.3))
+    all_, sure = [], np.maximum(sure, 0.3)
+    known = light, sure, sure
     for metres in FURTHER:
         colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, known, metres)
         small = np.full(shape, np.nan)
@@ -2137,18 +2148,21 @@ def above(
         for v in (own * clear, clear)
     )
     here = _log(sums / np.maximum(count, 1) - shine[cells.y, cells.x] * cells.lies[:, None])
-    so_far = here, count[:, 0] / COARSE**2
-    colour, much, so_far = _gathered(memory, frame, cells, pixels, shape, so_far)
+    # The shadow of a car belongs to it: beside one, what the frame shows says nothing about the light of the road.
+    there, small = count[:, 0] / COARSE**2, memory.looks[frame]
+    trust, mine = there.copy(), np.flatnonzero(there)
+    trust[mine] *= _sample(_free(small), *seen(small.ring, cells.place[mine])[:2])
+    colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, (here, there, trust))
     tells = band[pixels.y, pixels.x]
     hidden = (much < 0.95) & pixels.lies & ~tells
     if hidden.sum() > 200:  # the road that no frame ever shows
         first = pixels.y[hidden].min()
         some = np.flatnonzero(pixels.lies & (pixels.y >= first))
         few = cells.lies & (cells.y * COARSE > first - 2 * BLOCK * COARSE)
-        so_far = tuple(v[few] for v in so_far)
         mine, nobody = cells.of(few), np.zeros(shape, bool)
+        nobody[mine.y, mine.x] = sure[few] < 0.5  # around there the one goes over into the other
+        so_far = light[few], (sure - there + trust)[few]
         again, sure = _further(memory, frame, mine, pixels.of(some), shape, so_far)
-        nobody[mine.y, mine.x] = so_far[1] < 0.5  # around there the one goes over into the other
         inside = (ndimage.distance_transform_edt(~nobody) / 8).clip(0, 1).astype(np.float32)
         much[some] *= 1 - (1 - _finer(inside, pixels.of(some))) * sure
         colour[some], much[some] = _over(colour[some], much[some], again, sure)
