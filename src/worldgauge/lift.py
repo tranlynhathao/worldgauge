@@ -1622,6 +1622,7 @@ class Raised:
     lies: np.ndarray  # and whether that is the ground
     plate: np.ndarray | None = None  # the picture without anything that is in front
     told: np.ndarray | None = None  # how surely any frame of the video shows it, before the rest was painted
+    shade: np.ndarray | None = None  # by how much cars change the light of the road, and where they do not
 
 
 @dataclass
@@ -2015,14 +2016,19 @@ def _under(cars: np.ndarray, far: np.ndarray) -> np.ndarray:
     return np.where(close, np.exp(-((away / np.maximum(wide, 2)) ** 2)), 0).astype(np.float32)
 
 
+def _lit(colour: np.ndarray, by: np.ndarray, spots: _Spots) -> np.ndarray:
+    """The road at some places in another light, `by` so much in the logarithm, in a small picture."""
+    return np.exp(_log(colour) + _finer(by, spots) * spots.lies[:, None]) - 8
+
+
 def _shaded(
     colour: np.ndarray, mine: np.ndarray, much: np.ndarray, under: np.ndarray, pixels: _Spots, shape: tuple
 ) -> np.ndarray:
-    """The road as others show it, in the light that it has in this frame around what moves: in the shadow of a
-    car, or red from its lamps. `much` tells of every pixel how surely the frame shows the road there itself
-    (`mine`), beside a gap and close to what moves. By as much as it differs there, the road in the gap does too,
-    less and less further on. Where a car goes down to the end of what the frame shows, nothing tells of the road
-    below it, but that it is dark there (`under`, in a small picture)."""
+    """By how much the light of the road differs in this frame around what moves from the road as others show it
+    (`colour`): in the shadow of a car, or red from its lamps. A small picture, for `_lit`. `much` tells of every
+    pixel how surely the frame shows the road there itself (`mine`), beside a gap and close to what moves. By as
+    much as it differs there, the road in the gap does too, less and less further on. Where a car goes down to the
+    end of what the frame shows, nothing tells of the road below it, but that it is dark there (`under`)."""
     from scipy import ndimage
 
     some = np.flatnonzero(much > 0.05)
@@ -2042,8 +2048,7 @@ def _shaded(
         share = np.exp(-((away * COARSE / FOCAL / FADE) ** 2)).astype(np.float32)[..., None]
         by = spread(mean, known[..., None].astype(np.float32)) * share
     dark = np.quantile(off.mean(1), 0.1).clip(-1, -0.3) if len(some) > 200 else -0.6
-    by += (1 - share) * under[..., None] * np.float32(dark)
-    return np.exp(_log(colour) + _finer(by, pixels) * pixels.lies[:, None]) - 8
+    return by + (1 - share) * under[..., None] * np.float32(dark)
 
 
 def _mirrored(memory: Memory, frame: int, gap: np.ndarray) -> np.ndarray:
@@ -2142,6 +2147,8 @@ def _from_plates(plates: Sequence[Raised], raised: Raised, some: np.ndarray) -> 
         for v in (raised.picture * clear[..., None], clear)
     )
     here, known = _log(sums / np.maximum(count, 1)), count[:, 0] / COARSE**2
+    if raised.shade is not None:  # the plates know nothing of the shadows of cars, so these are left out and added
+        known *= raised.shade[cells.y, cells.x, 3]
     bounds = _around(here, known, cells, shape)
 
     def seen_by(plate: Raised, spots: _Spots) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -2168,7 +2175,8 @@ def _from_plates(plates: Sequence[Raised], raised: Raised, some: np.ndarray) -> 
         total[fine] += weight[:, None] * colour
         much[fine] += weight
         best[fine] = np.maximum(best[fine], match[fine])
-    return total / np.maximum(much, 1e-6)[:, None], best
+    total /= np.maximum(much, 1e-6)[:, None]
+    return (total if raised.shade is None else _lit(total, raised.shade[..., :3], spots)), best
 
 
 def above(
@@ -2237,13 +2245,16 @@ def above(
     share = np.where(tells, (beside[pixels.y, pixels.x] / SEAM).clip(0, 1), 0)
     share = np.where(tells, np.maximum(share, 1 - much), 0)[:, None]
     shine = _finer(shine, pixels) * pixels.lies[:, None]
-    mine = own[pixels.y, pixels.x]
+    mine, shade = own[pixels.y, pixels.x], None
     if not whole and (free < 1).any():  # else it is about the road without the car and its shadow
         near = 1 - _sample(free, *seen(small.ring, pixels.place)[:2])
         shows = tells & pixels.lies & (beside[pixels.y, pixels.x] > 2)
         cars = np.where(front & (view.what[i, j] == VEHICLE), close, -np.inf)
         under = _under(cars.reshape(shape[0], COARSE, shape[1], COARSE).max((1, 3)), behind)
-        colour = _shaded(colour, mine - shine, np.where(shows, near * much, 0), under, pixels, shape)
+        shade = np.ones((*shape, 4), np.float32)
+        shade[..., :3] = _shaded(colour, mine - shine, np.where(shows, near * much, 0), under, pixels, shape)
+        shade[cells.y, cells.x, 3] = _sample(free, *seen(small.ring, cells.place)[:2])
+        colour = _lit(colour, shade[..., :3], pixels)
     out, sure = own.copy(), np.where(gap, 0, 1).astype(np.float32)
     out[pixels.y, pixels.x] = mine * share + (colour + shine) * (1 - share)
     sure[pixels.y, pixels.x] = np.where(tells, 1, much)
@@ -2251,7 +2262,9 @@ def above(
     stand = Stand(view.ring.eye, view.ring.face)
     small = [v.round().clip(0, 255).astype(np.uint8) for v in (out, np.where(front[..., None], own, 0))]
     kind = np.where(known, view.what[i, j], GROUND).astype(np.uint8)
-    return Raised(frame, stand, up, top, small[0], far, sure, known, front, small[1], kind, behind, lies)
+    return Raised(
+        frame, stand, up, top, small[0], far, sure, known, front, small[1], kind, behind, lies, shade=shade
+    )
 
 
 def finished(raised: Raised, plates: Sequence[Raised] = (), painter: Painter | None = None) -> Raised:
@@ -2356,9 +2369,8 @@ def lifted(
 
     def draw(f: int) -> dict[str, Shown]:
         view = look(given, f, steady)
-        done = next((plate for plate in plates if plate.frame == f), None)
-        if done is None:
-            done = finished(above(memory, view, f), sorted(plates, key=lambda p: abs(p.frame - f))[:2])
+        near = sorted(plates, key=lambda p: abs(p.frame - f))[:2]  # a plate shows no shadow around cars, so its
+        done = finished(above(memory, view, f), near)  # own frame is drawn as the others are, or it would flicker
         told = np.where(done.own, 1, 0.2 + 0.4 * done.told)  # by this frame, or by another
         here = [v[:HIGH] for v in (view.colour.round().clip(0, 255).astype(np.uint8), view.far, view.what)]
         return {
