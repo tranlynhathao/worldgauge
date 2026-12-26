@@ -184,7 +184,7 @@ def by_prompt(
 def by_weather(rows: Iterable[Mapping], *, draws: int = 10_000, seed: int = 0) -> dict:
     """For each set of places: the share of the people who are missing in each weather and over all seven, and how
     many more are missing in rain, in snow and at night than in the morning and in the sun (`more`), among those
-    who have an outcome in all five of these (`told`). `people more` is by how much that is larger for the people."""
+    with an outcome in all five of these (`told`). `people more` is by how much that is larger for the people."""
     how, out, apart = {"draws": draws, "seed": seed}, {}, {}
     for name, some in _sets(rows).items():
         places = _Places(some, missing)
