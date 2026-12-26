@@ -367,6 +367,11 @@ async function start() {
     const [them, their] = alive(o) ? ['them', 'their'] : ['it', 'its'], view = o.free === undefined ? '' : o.free >= .7 ? ' in plain view' : o.free >= .3 ? ' partly in view' : ' mostly behind something without a label', { hits } = o.moment;
     return `The real car had ${them}${view} ${o.near.toFixed(0)} m away${hits ? `, and in one turn its laser scanner hit ${them} ${hits} times` : ''}. NVIDIA drew ${their} box into the plan that Cosmos was given.`;
   }
+  /** What the text that Cosmos was given for this video says of people, in its own words. */
+  function told(o) {
+    const words = alive(o) ? street.prompt?.[state.weather] : undefined;
+    return words === undefined ? '' : words ? `The text it was given for this video says: “${words}”` : 'The text it was given for this video does not mention people.';
+  }
   /** How far beside its place the video shows a road user. Less than a hand's breadth or two cannot be told from none. */
   function beside(o, a) {
     const right = a.shift?.[0] ?? 0;
@@ -425,7 +430,7 @@ async function start() {
   function compare(o) {
     const at = o?.moment; $('moment').hidden = !at; if (!at) return;
     const [left, top, right, bottom] = at.box, tall = bottom - top, picture = `url("${folder}${o.row - 1}.webp")`, all = seven.length + 2, thing = KINDS[o.kind].toLowerCase(), put = (e, i) => { e.style.aspectRatio = at.wide; e.style.background = `${picture} ${100*i/(all - 1)}% 0/${100*all}% 100%`; };
-    document.querySelectorAll('#known span').forEach(put); $('laser').of = o; $('laser').setAttribute('aria-label', `What the laser scanner of the real car measured. Show the ${thing} in the real drive`); $('known').lastElementChild.textContent = known(o);
+    document.querySelectorAll('#known span').forEach(put); $('laser').of = o; $('laser').setAttribute('aria-label', `What the laser scanner of the real car measured. Show the ${thing} in the real drive`); document.querySelector('#known p').textContent = known(o); $('told').textContent = told(o);
     const [how, what] = document.querySelectorAll('#moment figcaption'); how.textContent = state.chosen ? `How we know that this ${thing} was there` : `For example: how we know that a ${thing} was there`; what.textContent = `What Cosmos made of ${alive(o) ? 'them' : 'it'}, at the same moment in all seven videos`;
     seven.forEach((tile, i) => {
       const w = stage.weathers[i], a = o.asked[w], how = a ? level(a) : 'unclear', k = a ? a.looks.findIndex(([frame]) => frame === at.frame) : -1, there = a?.looks[k]?.[1], off = there ? a.boxes[k] : [0, 0, 0, 0], shown = tile.firstChild;

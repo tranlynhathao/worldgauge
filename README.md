@@ -32,13 +32,26 @@ An object that is not in its place but less than its own width beside it counts 
 
 **Some of them would have to walk on water.** The plan that Cosmos gets says where the road users are, but not where the land ends. One street in the viewer runs beside a marina, and in its golden hour the painted shore has moved up to the road. Five of the seven people who are missing there belong on the strip that has become a lake. Two whom the video does show are on the water as well, one of them on a bicycle. On the real drive the laser scanner hit solid ground around the feet of each of the seven at least 482 times. In rain and at night it is one person each, and in the other weathers of that street and on the two other streets it is nobody.
 
-What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The table is from an earlier judge, which had one model and fewer frames, and the chart is from the one that is told [below](#how-it-works). The videos are those of the dataset, so nothing here is about newer Cosmos models. They are better, but people are still their weak spot: in NVIDIA's own check of its newest driving models, how well the drawn objects match the plan is 0.39 for pedestrians and 0.91 for vehicles, where 1 is best (F1, [table 17 of the report](https://research.nvidia.com/labs/cosmos-lab/cosmos-simulation/technical-report.pdf)). The files in `measurements/people` give both again, and the second row of the table without `--witness`:
+**Where the text does not say that somebody on foot is there, nobody is seen there more often.** Besides the plan, Cosmos was given a text for each video. In 66 stretches of road, chosen because only some of their seven texts say that somebody on foot is there, two AI readers looked at six stills of each marked place: of 96 labelled, mostly small pedestrians, and for comparison of three other kinds of places in the same 462 videos. Everybody is compared with themselves, and the weather is taken out:
+
+| In the same videos | The readers see nobody in | Where the text does not say that somebody on foot is there |
+|---|---|---|
+| Labelled pedestrians | 78 % of the stills | **+20 points** (12 to 29) |
+| Places beside them, where nobody is labelled | 97 % | −0.4 (−5 to 4) |
+| Faint people pasted in there | 32 % | +1.4 (−12 to 14) |
+| Labelled vehicles | 5 % (no vehicle) | +0.1 (−4 to 5) |
+
+These texts say that nobody is there, that there is hardly any pedestrian activity, or nothing about it. They were not dealt out at random, so this does not show that the wording is the cause. Choose somebody in the viewer to read what the text says of people.
+
+What to keep in mind: one person judged the pictures, and gave the same answer to 12 of the 15 that came twice. The first row was added after the second was known. The table is from an earlier judge, which had one model and fewer frames, and the chart is from the one that is told [below](#how-it-works). The videos are those of the dataset, so nothing here is about newer Cosmos models. They are better, but people are still their weak spot: in NVIDIA's own check of its newest driving models, how well the drawn objects match the plan is 0.39 for pedestrians and 0.91 for vehicles, where 1 is best (F1, [table 17 of the report](https://research.nvidia.com/labs/cosmos-lab/cosmos-simulation/technical-report.pdf)). The files in `measurements/people` give the chart and the first table again, and its second row without `--witness`. Those in `measurements/prompts` give the second table:
 
 ```sh
 cd measurements/people
 uv run worldgauge judge --found found.jsonl.gz --confirmed confirmed.jsonl.gz --out judged.jsonl
 uv run worldgauge tally --judged judged.jsonl --looked looked.jsonl.gz
 uv run worldgauge trust --judged findings.jsonl.gz --cases cases.jsonl --answers answers.jsonl --witness witness.jsonl.gz
+cd ../prompts
+uv run worldgauge readers --looked looked.jsonl.gz --prompts prompts.csv.gz
 ```
 
 <picture>
@@ -67,7 +80,7 @@ A judge that errs now and then is of use only to those who know how often. World
 
 **A person's answers.** The looks were drawn at random from all 140 videos, and in 12 of them the person was not sure. The tests with people who are not real are on the 21 videos in the viewer.
 
-**Two other readers.** Claude Sonnet 5.6 and GPT-6.2-sol got six stills of each place in these 140 videos, with the corners of the outline marked. Of each still they said whether somebody is inside the outline, right beside it or not there, or that they cannot tell. A reader sees nobody at a place if at least three quarters of the stills it is sure of are empty. Somebody right beside the outline counts as somebody. If only the inside counts, it is 96 and 97 % for missing and 84 and 82 % for drawn. In the other 137 places the judge cannot tell either, or somebody is there at times. The sharpest test is the 24 people who are missing in one weather and drawn in another. Where the judge misses them, the readers see nobody in 56 and 58 of 71 places, and where it says drawn, they see somebody in 50 and 57 of 59. They also point the same way about the weather: in rain, in snow and at night the share of stills in which they see nobody is 12 points higher than in the morning and in the sun (4 to 20). That is the mean of the two, 10 for one alone and 13 for the other.
+**Two other readers.** Claude Sonnet 5.6 and GPT-6.2-sol, the two that looked at the texts' 66 stretches as well, got six stills of each place in these 140 videos, with the corners of the outline marked. Of each still they said whether somebody is inside the outline, right beside it or not there, or that they cannot tell. A reader sees nobody at a place if at least three quarters of the stills it is sure of are empty. Somebody right beside the outline counts as somebody. If only the inside counts, it is 96 and 97 % for missing and 84 and 82 % for drawn. In the other 137 places the judge cannot tell either, or somebody is there at times. The sharpest test is the 24 people who are missing in one weather and drawn in another. Where the judge misses them, the readers see nobody in 56 and 58 of 71 places, and where it says drawn, they see somebody in 50 and 57 of 59. They also point the same way about the weather: in rain, in snow and at night the share of stills in which they see nobody is 12 points higher than in the morning and in the sun (4 to 20). That is the mean of the two, 10 for one alone and 13 for the other.
 
 All of these are about the judge and not about Cosmos. The people who are pasted are ones that both models had been sure of, so somebody whom Cosmos draws badly is harder to see than they are. And how far a figure may stand from its place was settled with the made-up people of these same videos, and with the person's answers known, so in other videos the judge may err more often. How the two readers are asked was chosen with those answers as well.
 

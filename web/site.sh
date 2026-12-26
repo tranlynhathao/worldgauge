@@ -17,13 +17,15 @@ jq -r --arg one "${ONE:-}" '.[] | select($one == "" or .name == $one) | [.name, 
   for file in "${STREETS:-streets}/$name"-*; do cp "$file" "$site/stages/$name/${file##*/"$name"-}"; done
 done
 # Not every weather has all its films, so the page is told which ones there are. And it is told whether the missing
-# people were found once they were put back into the videos, and who stands on water in four of five frames, with how
-# often the laser scanner hit the ground there.
+# people were found once they were put back into the videos, who stands on water in four of five frames, with how
+# often the laser scanner hit the ground there, and what the text that Cosmos was given says of people.
 find "$site/stages" -name '*.film' -o -name '*.road' | jq -nR --slurpfile streets web/streets.json \
   --slurpfile completed measurements/streets/completed.json \
-  --slurpfile ground <(gzip -dc measurements/streets/ground.jsonl.gz) '
+  --slurpfile ground <(gzip -dc measurements/streets/ground.jsonl.gz) \
+  --slurpfile prompts measurements/streets/prompts.json '
   [inputs | split("/")[-2:]] as $files | [$streets[0][] | . as $street | .name as $name
   | {name, title, first, completed: ($completed[0][$name] // {}),
+     prompt: ($prompts[0][$name] // {} | map_values(.people)),
      water: (reduce ($ground[] | select((.clip | startswith($street.clip)) and .chunk == $street.chunk
        and .water >= .8 * .frames)) as $row ({}; .[$row.weather][$row.object] = $row.hits)),
      has: ([$files[] | select(.[0] == $name)[1]] | sort)}]' > "$site/stages/list.json"
