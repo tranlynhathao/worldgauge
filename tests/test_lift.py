@@ -405,6 +405,22 @@ def test_the_road_that_nobody_shows_has_the_light_that_goes_on_there(small, monk
     assert len(counts) > 1000 and min(counts) > 0.29
 
 
+def test_a_branch_is_moved_as_a_whole():
+    """Though only some of its cells are found again in the frames around it."""
+    rng, (high, wide) = np.random.default_rng(0), (40, 60)
+    kind, far = np.full((high, wide), lift.TREE), np.full((high, wide), np.log(30), np.float32)
+    down = np.abs(np.arange(high)[:, None] - np.arange(wide) / 2 - 5)
+    branch = down < 3
+    far[branch] = np.log(6)
+    kind[:, 50:] = lift.BUILT
+    votes = np.where(rng.random((high, wide)) < 0.5, 1, 6).astype(np.float32)
+    change = np.where(votes > 1, np.where(branch, -0.2, 0.1), 0).astype(np.float32)
+    even = lift._even_out(change, votes, kind, far)
+    for where, true in (branch, -0.2), (~branch, 0.1):
+        assert np.ptp(even[where]) < 0.5 * np.ptp(change[where])
+        assert abs(np.median(even[where]) - true) < 0.05
+
+
 WAVERS, CLOSER = (1.06, 1, 0.94, 1.03, 0.97), 9 * (1.05,) + (0.8,) + 3 * (1.05,)  # how far away a trunk seems
 
 

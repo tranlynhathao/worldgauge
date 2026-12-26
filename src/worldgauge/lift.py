@@ -983,11 +983,26 @@ def _as_most(given: Given, placed: np.ndarray, kinds: Sequence[np.ndarray], fram
         told.append(np.where(same, there, np.inf).astype(np.float32))
         much.append(np.where(same, np.float32(1 - abs(k) / (AGREE[-1] + 1)), 0))
     told, much = np.stack(told), np.stack(much)
-    order = told.argsort(0)
-    share = np.take_along_axis(much, order, 0).cumsum(0) / much.sum(0)
-    out = more.copy()
-    out[stands] += np.take_along_axis(np.take_along_axis(told, order, 0), (share < 0.5).sum(0)[None], 0)[0]
-    return out
+    order, votes, change = told.argsort(0), np.zeros_like(far), np.zeros_like(far)
+    votes[stands] = much.sum(0)
+    share = np.take_along_axis(much, order, 0).cumsum(0) / votes[stands]
+    change[stands] = np.take_along_axis(np.take_along_axis(told, order, 0), (share < 0.5).sum(0)[None], 0)[0]
+    return more + _even_out(change, votes, kinds[frame], np.nan_to_num(far))
+
+
+def _even_out(change: np.ndarray, votes: np.ndarray, kind: np.ndarray, far: np.ndarray) -> np.ndarray:
+    """The change of every cell averaged with those around it that belong to the same thing. The thin branch of a
+    tree close by, of which only some cells are found again in other frames, would be torn without it."""
+    for axis in (1, 0, 1, 0):
+        total, much = change * votes, votes.copy()
+        for k in (k for k in range(-4, 5) if k):
+            step = np.abs(np.roll(far, k, axis) - far)
+            same = (np.roll(kind, k, axis) == kind) & (step < abs(k) * parallax.EVEN)
+            np.moveaxis(same, axis, 0)[slice(0, k) if k > 0 else slice(k, None)] = False  # not around the edge
+            total += np.where(same, np.roll(change * votes, k, axis), 0)
+            much += np.where(same, np.roll(votes, k, axis), 0)
+        change = total / np.maximum(much, 1e-6)
+    return change
 
 
 def _unbroken(view: Glance, placed: np.ndarray) -> np.ndarray:
