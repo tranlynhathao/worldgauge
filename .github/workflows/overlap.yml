@@ -2,13 +2,14 @@
 # a folder in `measurements`. With `paste` it and the detector look for people who were pasted where somebody is
 # missing, which takes that folder's `found.jsonl.gz` and `confirmed.jsonl.gz`. `cut` makes sheets of stills of the
 # places that `trial/<set>/places.jsonl` names, in the videos of `trial/<set>/sample.csv`. `near` finds who can be asked
-# about in the stretches of `trial/<set>/stretches.csv`, and what the laser of the real car met on the way to them.
+# about in the stretches of `trial/<set>/stretches.csv`, and what the laser of the real car met on the way to them;
+# `aside` finds a free place beside everybody in `trial/<set>/people.jsonl`.
 name: Overlap
 
 on:
   workflow_dispatch:
     inputs:
-      what: { required: true, type: choice, options: [segment, paste, cut, near], default: segment }
+      what: { required: true, type: choice, options: [segment, paste, cut, near, aside], default: segment }
       set: { required: true, default: streets }
       parts: { required: true, default: "20" }
       options: { required: true, default: "--every 2" }
@@ -24,7 +25,7 @@ jobs:
       - id: plan
         env: { SET: "${{ inputs.set }}", PARTS: "${{ inputs.parts }}" }
         run: |
-          if [ "${{ inputs.what }}" = cut ] || [ "${{ inputs.what }}" = near ]; then
+          if [ "${{ inputs.what }}" = cut ] || [ "${{ inputs.what }}" = near ] || [ "${{ inputs.what }}" = aside ]; then
             parts=$(jq -nc --argjson of "$PARTS" '[range(1; $of + 1) | {name: "\(.)", which: "\(.)/\($of)"}]')
           elif [ "$SET" = streets ]; then
             parts=$(jq -c '[.[] as $s | "Foggy", "Golden_hour", "Morning", "Night", "Rainy", "Snowy", "Sunny" | {name: "\($s.name)-\(.)", which: "--sample measurements/\($s.set)/sample.csv.gz --clip \($s.clip) --chunk \($s.chunk) --weather \(.)"}]' web/streets.json)
@@ -51,7 +52,7 @@ jobs:
         with: { name: "cut-${{ matrix.part.name }}", path: out }
   near:
     needs: plan
-    if: inputs.what == 'near'
+    if: inputs.what == 'near' || inputs.what == 'aside'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -63,12 +64,12 @@ jobs:
       - run: uv sync --locked --no-dev
       - run: uv pip install scipy==1.16.3
       - env: { SET: "trial/${{ inputs.set }}", PART: "${{ matrix.part.which }}", NAME: "${{ matrix.part.name }}" }
-        run: uv run --no-sync python trial/near.py look $SET/stretches.csv "near-$NAME.jsonl" $PART
+        run: uv run --no-sync python trial/near.py ${{ inputs.what == 'near' && 'look' || 'aside' }} $SET/${{ inputs.what == 'near' && 'stretches.csv' || 'people.jsonl' }} "near-$NAME.jsonl" $PART
       - uses: actions/upload-artifact@v7
         with: { name: "near-${{ matrix.part.name }}", path: "near-*.jsonl" }
   look:
     needs: plan
-    if: inputs.what != 'cut' && inputs.what != 'near'
+    if: inputs.what == 'segment' || inputs.what == 'paste'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:

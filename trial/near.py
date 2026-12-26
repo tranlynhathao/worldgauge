@@ -5,8 +5,12 @@
     python near.py look STRETCHES.csv OUT.jsonl [PART/PARTS]
         everybody in them who can be asked about: six frames, the outline in each, and what the beams of the laser met
     python near.py draw INDEX.csv.gz OUT LOOKED.jsonl...
-        one stretch for every drive, at random among those with somebody near and in plain view: OUT/places.jsonl for
-        `pictures.py cut`, OUT/who.jsonl with what is known of everybody, OUT/sample.csv with the seven videos of each
+        one stretch for every drive, at random among those with somebody near and in plain view: OUT/people.jsonl with
+        everybody in it who is near and in plain view, OUT/sample.csv with the seven videos of each stretch
+    python near.py aside PEOPLE.jsonl OUT.jsonl [PART/PARTS]
+        a free place beside everybody, found by `pictures.py` (the outline moved sideways to where nobody is labelled)
+    python near.py controls OUT ASIDE.jsonl...
+        OUT/places.jsonl for `pictures.py cut`: all people, and the place beside one of them in 60 stretches at random
 
 Somebody can be asked about under the rules of `worldgauge judge`: at least 24 px tall, at most 40 % hidden by other
 labelled objects, in at least 30 of the 121 frames. The six frames are spread evenly over all even ones of these. Trees,
@@ -29,6 +33,7 @@ import numpy as np
 
 NEAR, CABIN = 30, 1.2  # metres
 BEAMS, BEFORE, STILLS, EACH = 15, 0.3, 4, 6
+CONTROLS = 60  # stretches
 DATA = Path(os.environ.get("WORLDGAUGE_DATA", "data"))
 
 
@@ -123,27 +128,65 @@ def plain(row):
 
 
 def draw(index, out, *looked, seed=0):
-    out, people = Path(out), [r | {"near": r["metres"] <= NEAR, "plain": plain(r)} for path in looked for r in lines(path) if r["wide"] <= CABIN or r["kind"] != "Rider"]
+    out, people = Path(out), [r for path in looked for r in lines(path) if (r["wide"] <= CABIN or r["kind"] != "Rider") and r["metres"] <= NEAR and plain(r)]
     people.sort(key=lambda r: (r["clip"], r["chunk"], r["object"]))
-    good = sorted({(r["clip"], r["chunk"]) for r in people if r["near"] and r["plain"]})
     by_drive, rng, drawn = defaultdict(list), np.random.default_rng(seed), set()
-    for s in good:
+    for s in sorted({(r["clip"], r["chunk"]) for r in people}):
         by_drive[drive(s[0])].append(s)
     for d in sorted(by_drive):
         drawn.add(by_drive[d][rng.integers(len(by_drive[d]))])
     mine = [r for r in people if (r["clip"], r["chunk"]) in drawn]
     out.mkdir(parents=True, exist_ok=True)
-    (out / "places.jsonl").write_text("".join(json.dumps({"set": "people"} | {k: r[k] for k in ("clip", "chunk", "object", "frames", "outlines")}) + "\n" for r in mine))
-    (out / "who.jsonl").write_text("".join(json.dumps({k: r[k] for k in ("clip", "chunk", "object", "kind", "metres", "height", "near", "plain", "beams")}) + "\n" for r in mine))
+    write(out / "people.jsonl", mine)
     videos = [r for r in table(index) if named(r["name"]) in drawn]
     assert len(videos) == 7 * len(drawn), "not all seven videos of every stretch"
     with (out / "sample.csv").open("w", newline="") as file:
-        writer = csv.DictWriter(file, videos[0])
+        writer = csv.DictWriter(file, videos[0], lineterminator="\n")
         writer.writeheader()
         writer.writerows(videos)
-    print(len(people), "people in", len({(r["clip"], r["chunk"]) for r in people}), "stretches;", len(good), "stretches with somebody near and in plain view on", len(by_drive), "drives")
-    print("drawn:", len(drawn), "stretches,", len(mine), "people,", sum(r["near"] and r["plain"] for r in mine), "of them near and in plain view")
+    print(len(people), "people near and in plain view, in", sum(map(len, by_drive.values())), "stretches on", len(by_drive), "drives")
+    print("drawn:", len(drawn), "stretches with", len(mine), "of these people,", len(videos), "videos")
+
+
+def write(path, some):
+    Path(path).write_text("".join(json.dumps(r) + "\n" for r in some))
+
+
+def aside(path, out, part="1/1"):
+    from pictures import beside
+    from worldgauge import cosmos
+
+    store, (n, parts), people = cosmos.Store(DATA), map(int, part.split("/")), defaultdict(list)
+    for r in lines(path):
+        people[r["clip"], r["chunk"]].append(r)
+
+    def whole(stretch):
+        clip, chunk = stretch
+        had, found = (DATA / "all_object_info" / f"{clip}.tar").exists(), []
+        scene = store.scene(clip, chunk)
+        for r in people[stretch]:
+            place = beside([(f, scene.look(f)[r["object"]]) for f in r["frames"]], scene, np.random.default_rng([0, *f"{clip}_{chunk}_{r['object']}".encode()]))
+            found.append({k: r[k] for k in ("clip", "chunk", "object", "frames")} | {"outlines": place and [np.round(o, 2).tolist() for _, o in place]})
+        if not had:
+            store.forget(clip)
+        return found
+
+    with ThreadPoolExecutor(4) as pool:
+        write(out, [r for some in pool.map(whole, sorted(people)[n - 1 :: parts]) for r in some])
+
+
+def controls(out, *found, seed=0):
+    out, rng, free, per = Path(out), np.random.default_rng(seed), defaultdict(list), ("clip", "chunk", "object", "frames", "outlines")
+    people, every = lines(out / "people.jsonl"), sorted((r for path in found for r in lines(path)), key=lambda r: (r["clip"], r["chunk"], r["object"]))
+    assert [(r["clip"], r["chunk"], r["object"], r["frames"]) for r in every] == [(r["clip"], r["chunk"], r["object"], r["frames"]) for r in people], "not of the same people"
+    for r in every:
+        if r["outlines"]:
+            free[r["clip"], r["chunk"]].append(r)
+    some = sorted(sorted(free)[i] for i in rng.permutation(len(free))[:CONTROLS])
+    beside = [free[s][rng.integers(len(free[s]))] for s in some]
+    write(out / "places.jsonl", [{"set": name} | {k: r[k] for k in per} for name, of in (("people", people), ("beside", beside)) for r in of])
+    print(sum(bool(r["outlines"]) for r in every), "of", len(every), "people have a free place beside them, in", len(free), "stretches;", len(beside), "drawn")
 
 
 if __name__ == "__main__":
-    {"stretches": stretches, "look": look, "draw": draw}[sys.argv[1]](*sys.argv[2:])
+    {"stretches": stretches, "look": look, "draw": draw, "aside": aside, "controls": controls}[sys.argv[1]](*sys.argv[2:])
