@@ -2,7 +2,7 @@
 
 Checks AI-made driving videos against the real drives behind them, before self-driving cars learn from them: who is missing, and what is in the wrong place.
 
-[![The viewer on a street by the water at sunset. A red figure in a red box, marked A person should be here, 13 m, stands on an empty path, next to two people whom the video does show. Beside it are the generated video with boxes around everybody it was asked for, the laser picture of that person from the real drive, the plan that Cosmos was given, and the same place in all seven weathers: somebody is there in four of them and nobody in three.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=crowd&weather=Golden_hour)
+[![The viewer at a street corner in the snow. A red figure in a red box, marked A person should be here, 16 m, stands on an empty pavement, and a red cyclist, marked A rider should be here, 31 m, on an empty lane. Beside it are the generated video with boxes around everybody it was asked for, the laser picture of that person from the real drive, the plan that Cosmos was given, and the same place in all seven weathers: nobody is there in five of them, and in two it cannot be told.](docs/viewer.webp)](https://tranlynhathao.github.io/worldgauge/?street=crowd&weather=Golden_hour)
 
 **[Walk through three of the streets in the browser](https://tranlynhathao.github.io/worldgauge/)**
 
