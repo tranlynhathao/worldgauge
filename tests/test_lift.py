@@ -362,21 +362,22 @@ def test_the_shadow_of_a_car_says_nothing_about_the_light_of_the_road(small, mon
         return light(off, sure, cells, shape, own)
 
     def further(memory, frame, cells, pixels, shape, known):
-        on.append((cells, known[1]))
+        on.append((cells, *known))
         return np.zeros((len(pixels.y), 3), np.float32), np.zeros(len(pixels.y), np.float32)
 
     monkeypatch.setattr(lift, "_light", noted)
     monkeypatch.setattr(lift, "_further", further)
     lift.above(lift.Memory(given, looks), lift.look(given, 4, steady), 4)
     car = lane.objects(4)[0]
-    for some, least in (asked, 0.1), (on, 0.5):  # with less than a half the light is taken from elsewhere
-        cells, own = (
-            np.concatenate(v) for v in zip(*((c.place[c.lies], o[c.lies]) for c, o in some), strict=True)
-        )
-        beside = (np.abs(cells - car.pose[:3, 3])[:, :2] - car.size[:2] / 2).max(1)
-        most = own[beside < 0.7].max()
-        assert (beside < 0.7).sum() > 30 and (most > 0.5 if counts else most < least)
-        assert (own[beside > 2] > 0.5).sum() > 1000  # but the rest of the road does
+    places, own = (np.concatenate(v) for v in zip(*((c.place[c.lies], o[c.lies]) for c, o in asked), strict=True))
+    beside = (np.abs(places - car.pose[:3, 3])[:, :2] - car.size[:2] / 2).max(1)
+    most = own[beside < 0.7].max()
+    assert (beside < 0.7).sum() > 30 and (most > 0.5 if counts else most < 0.1)
+    assert (own[beside > 2] > 0.5).sum() > 1000  # but the rest of the road does
+    ((cells, bright, sure),) = on
+    beside = (np.abs(cells.place - car.pose[:3, 3])[:, :2] - car.size[:2] / 2).max(1)
+    near, rest = (cells.lies & (sure > 0.5) & some for some in (beside < 0.7, beside > 2))
+    assert near.sum() > 5 and np.median(bright[near]) > np.median(bright[rest]) - 0.3
 
 
 def test_a_car_keeps_the_shadow_around_it(small):
@@ -395,6 +396,38 @@ def test_a_car_keeps_the_shadow_around_it(small):
         assert rim.sum() > 60
         lighter = np.log(one.picture[rim].mean(-1) + 8.0) - np.log(there[rim].mean(-1) + 8)
         assert np.mean(lighter > 0.4) < 0.2
+
+
+def test_the_light_around_a_car_fades_where_the_frame_ends():
+    """Its shadow and the red of its lamps do not stop there at once, nor do they go on for ever."""
+    shape, pixels = (80, 120), spots((320, 480))
+    road, lit = np.full((len(pixels.y), 3), 100, np.float32), np.array([0.8, 0.4, 0.4], np.float32)
+    shows = ((pixels.y >= 84) & (pixels.y < 100) & (pixels.x < 240)).astype(np.float32)
+    out = lift._shaded(road, road * lit, shows, np.zeros(shape, np.float32), pixels, shape)
+    change = (lift._log(out) - lift._log(road)).reshape(320, 480, 3)
+    there, fades = lift._log(100 * lit) - lift._log(np.float32(100)), lift.FADE * lift.FOCAL
+    begins = 3 * lift.COARSE  # so far the road that the frame shows is smoothed
+    assert np.abs(change[100:104, 20:200] - there).max() < 0.05
+    down = change[100:, 20:200].mean(1) / there
+    assert (np.diff(down, axis=0) < 0.01).all() and np.abs(np.diff(down, axis=0)).max() < 1.5 / fades
+    half = down[begins + int(fades)]
+    assert half.min() > 0.25 and half.max() < 0.5 and down[begins + int(2.5 * fades) :].max() < 0.01
+    assert np.abs(change[:, 440:]).max() < 0.01
+
+
+def test_it_is_dark_under_a_car_that_the_frame_cuts_off():
+    """There it shows no road beside the car that would tell so. What is seen over its roof is far behind it."""
+    shape, pixels = (80, 120), spots((320, 480))
+    cars, far = np.full(shape, -np.inf, np.float32), np.full(shape, np.log(4), np.float32)
+    cars[10:30, 20:60], far[:20] = np.log(5), np.log(20)
+    under = lift._under(cars, far)
+    wide = 0.4 * lift.SHADE * lift.FOCAL / lift.COARSE / 5
+    assert under[:20].max() == 0 and under[30, 20:60].min() > 0.95 and under[30 + int(2 * wide) :].max() < 0.05
+    assert not lift._under(np.full(shape, -np.inf, np.float32), far).any()
+    road = np.full((len(pixels.y), 3), 100, np.float32)
+    out = lift._shaded(road, road, np.zeros(len(road), np.float32), under, pixels, shape).reshape(320, 480, 3)
+    assert out[121, 160].max() < 65 and out[60, 160].min() > 99
+    assert np.abs(np.diff(out[121:, 160, 0])).max() < 60 / wide / lift.COARSE
 
 
 def test_the_road_that_nobody_shows_has_the_light_that_goes_on_there(small, monkeypatch):
