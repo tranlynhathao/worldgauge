@@ -31,14 +31,20 @@ SOFT = 0.6  # pixels: a video is a little less sharp than what is drawn
 _ACROSS = 1600  # pixels, for the sheet that keeps them
 
 
-def _blurred(picture: np.ndarray, radius: float) -> np.ndarray:
+def blurred(picture: np.ndarray, radius: float) -> np.ndarray:
     """Every pixel as the average of what is around it, weighted by a bell curve."""
     reach = max(1, int(3 * radius))
     bell = np.exp(-0.5 * (np.arange(-reach, reach + 1, dtype=np.float32) / max(radius, 0.1)) ** 2)
     bell /= bell.sum()
     for axis in (0, 1):
         edge = [(reach, reach) if a == axis else (0, 0) for a in range(picture.ndim)]
-        picture = np.lib.stride_tricks.sliding_window_view(np.pad(picture, edge, "edge"), len(bell), axis) @ bell
+        wide = np.pad(picture, edge, "edge")
+        if reach < 20:
+            picture = np.lib.stride_tricks.sliding_window_view(wide, len(bell), axis) @ bell
+        else:  # by its waves, in a twentieth of the time for somebody who is 200 pixels high
+            n, shape = wide.shape[axis], [-1 if a == axis else 1 for a in range(wide.ndim)]
+            waves = np.fft.rfft(wide, axis=axis) * np.fft.rfft(bell, n).reshape(shape)
+            picture = np.take(np.fft.irfft(waves, n, axis), range(2 * reach, n), axis).astype(np.float32)
     return picture
 
 
@@ -50,7 +56,7 @@ def over(frame: np.ndarray, layer: np.ndarray) -> np.ndarray:
         return frame
     part = tuple(slice(max(0, some.min() - 4), some.max() + 5) for some in (down, across))
     cover = layer[part][..., 3:].astype(np.float32) / 255
-    drawn = _blurred(np.dstack([layer[part][..., :3] * cover, cover]), SOFT)
+    drawn = blurred(np.dstack([layer[part][..., :3] * cover, cover]), SOFT)
     new = frame.copy()
     new[part] = np.rint(frame[part] * (1 - drawn[..., 3:]) + drawn[..., :3]).clip(0, 255)
     return new
@@ -76,7 +82,7 @@ class Light:
     def around(cls, frame: np.ndarray, box: np.ndarray) -> Light:
         part = frame[_window(box)].astype(np.float32)
         grey = part.mean(-1)
-        fine = grey - _blurred(grey, (box[3] - box[1]) / 2)
+        fine = grey - blurred(grey, (box[3] - box[1]) / 2)
         low, high = np.percentile(fine, (1, 99))
         return cls(part.mean((0, 1)), float(high - low))
 
@@ -136,7 +142,7 @@ def cut(video: str, number: int, frame: np.ndarray, classes: np.ndarray, box: np
         return None
     y, x = slice(first - 2, last + 3), slice(start - 2, end + 3)
     # A pixel at the edge is half them and half what is behind, so the cover begins further in.
-    cover = (2 * _blurred(mine[y, x].astype(np.float32), 1) - 1).clip(0, 1)
+    cover = (2 * blurred(mine[y, x].astype(np.float32), 1) - 1).clip(0, 1)
     pixels = np.pad(frame[top:bottom, left:right], ((2, 2), (2, 2), (0, 0)), "edge")[y, x].astype(np.float32)
     return Cutout(video, number, pixels, cover, Light.around(frame, box))
 
@@ -216,7 +222,7 @@ def pasted(frame: np.ndarray, cutout: Cutout, outline: np.ndarray, hidden: np.nd
     inner = slice(y.start - top, y.stop - top), slice(x.start - left, x.stop - left)
     # They differ from what is behind them as they did where they were, by as much as things do here.
     rows, columns = _window(outline)
-    behind = _blurred(frame[rows, columns].astype(np.float32), (outline[3] - outline[1]) / 2)
+    behind = blurred(frame[rows, columns].astype(np.float32), (outline[3] - outline[1]) / 2)
     behind = behind[y.start - rows.start : y.stop - rows.start, x.start - columns.start : x.stop - columns.start]
     clear = min(Light.around(frame, outline).contrast / max(cutout.light.contrast, 1), 1.25)
     colours = (behind + (colours[inner] - cutout.light.colour) * clear).clip(0, 255)

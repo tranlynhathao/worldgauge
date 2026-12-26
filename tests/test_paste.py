@@ -27,6 +27,19 @@ def with_somebody() -> tuple[np.ndarray, np.ndarray]:
     return frame, classes
 
 
+@pytest.mark.parametrize("radius", [0.4, 3, 6.5, 7, 40])
+def test_blurring_spreads_every_pixel_as_a_bell_curve(radius):
+    rng, size = np.random.default_rng(5), (150, 190, 3)
+    picture = rng.integers(0, 256, size).astype(np.float32)
+    away = np.arange(-int(3 * radius) or -1, (int(3 * radius) or 1) + 1)
+    bell = np.exp(-0.5 * (away / radius) ** 2) / np.exp(-0.5 * (away / radius) ** 2).sum()
+    out = paste.blurred(picture, radius)
+    assert out.shape == size and out.dtype == np.float32
+    for y, x in rng.integers(0, size[:2], (40, 2)):
+        rows, columns = np.clip(y + away, 0, size[0] - 1), np.clip(x + away, 0, size[1] - 1)
+        assert out[y, x] == pytest.approx(bell @ (picture[rows][:, columns].transpose(2, 0, 1) @ bell).T, abs=1e-3)
+
+
 @pytest.fixture
 def cutout() -> paste.Cutout:
     made = paste.cut("a_1_2_0_Sunny", 5, *with_somebody(), SOMEBODY)
