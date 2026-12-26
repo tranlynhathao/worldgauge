@@ -415,6 +415,16 @@ def test_the_light_around_a_car_fades_where_the_frame_ends():
     assert np.abs(change[:, 440:]).max() < 0.01
 
 
+def test_a_line_on_the_road_is_no_light():
+    """It ends where the frame does, and the road that others show below it is as light as that beside it."""
+    shape, pixels = (80, 120), spots((320, 480))
+    road = np.full((len(pixels.y), 3), 100, np.float32)
+    line, shows = np.abs(pixels.x - 200) < 0.015 * lift.FOCAL, (pixels.y < 100).astype(np.float32)
+    mine = np.where(line, 180, 70)[:, None] * np.ones(3, np.float32)
+    out = lift._shaded(road, mine, shows, np.zeros(shape, np.float32), pixels, shape).reshape(320, 480, 3)
+    assert np.abs(out[104] - 70).max() < 0.15 * (180 - 70)
+
+
 def test_it_is_dark_under_a_car_that_the_frame_cuts_off():
     """There it shows no road beside the car that would tell so. What is seen over its roof is far behind it."""
     shape, pixels = (80, 120), spots((320, 480))

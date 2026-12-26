@@ -2033,9 +2033,13 @@ def _shaded(
     known, by = small[3] > 0.5, np.zeros((*shape, 3), np.float32)
     share = np.zeros((*shape, 1), np.float32)
     if known.any():
-        mean = np.where(known, small[:3] / np.maximum(small[3], 0.5), 0).transpose(1, 2, 0)
-        away = ndimage.distance_transform_edt(~known) * COARSE / FOCAL
-        share = np.exp(-((away / FADE) ** 2)).astype(np.float32)[..., None]
+        mean = (small[:3] / np.maximum(small[3], 0.5)).transpose(1, 2, 0)
+        away, at = ndimage.distance_transform_edt(~known, return_indices=True)
+        # A white line that ends there is no light. What counts is what most of the road says around.
+        rows, around = known.any(1), 2 * int(0.062 * FOCAL / COARSE) + 1
+        mean[rows] = ndimage.median_filter(mean[tuple(at[:, rows])], (1, around, 1))
+        mean[~known] = 0
+        share = np.exp(-((away * COARSE / FOCAL / FADE) ** 2)).astype(np.float32)[..., None]
         by = spread(mean, known[..., None].astype(np.float32)) * share
     dark = np.quantile(off.mean(1), 0.1).clip(-1, -0.3) if len(some) > 200 else -0.6
     by += (1 - share) * under[..., None] * np.float32(dark)
