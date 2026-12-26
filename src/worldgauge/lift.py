@@ -2000,7 +2000,8 @@ def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: t
 
 def _under(cars: np.ndarray, far: np.ndarray) -> np.ndarray:
     """How dark it is in a small picture from above on the ground under the cars and right beside them, from 0 to
-    1. `cars` holds the logarithm of the distance of a car, where one is, and `far` that of the ground."""
+    1. `cars` holds the logarithm of the distance of a car, where one is, and `far` that of the ground: over its
+    roof that is far behind it, but below it, where a car is cut off, it is the ground under it."""
     from scipy import ndimage
 
     if not np.isfinite(cars).any():
@@ -2008,7 +2009,10 @@ def _under(cars: np.ndarray, far: np.ndarray) -> np.ndarray:
     away, at = ndimage.distance_transform_edt(~np.isfinite(cars), return_indices=True)
     their = cars[tuple(at)]  # the shadow is as wide in the picture as it is deep, seen at a slant
     wide = 0.4 * SHADE * FOCAL / COARSE / np.exp(their)
-    return np.where(far < their + STEP, np.exp(-((away / np.maximum(wide, 2)) ** 2)), 0).astype(np.float32)
+    below = at[0] < np.arange(len(cars))[:, None]
+    below[:-1] |= below[1:]  # up to its very edge
+    close = below | (far < their + STEP)
+    return np.where(close, np.exp(-((away / np.maximum(wide, 2)) ** 2)), 0).astype(np.float32)
 
 
 def _shaded(
