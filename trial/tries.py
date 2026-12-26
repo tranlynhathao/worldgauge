@@ -82,16 +82,20 @@ def sources():
 
 def draw(f):
     lift.NOTED.clear()
-    return lift.above(memory, lift.look(given, f, steady), f, True), noted, sources()
+    view = lift.look(given, f, steady)
+    one, small, found = lift.above(memory, view, f, True), dict(noted), sources()
+    return one, small, found, lift.above(memory, view, f)
 
 
-for one, small, found in lift._each(draw, wanted, parts):
+for one, small, found, film in lift._each(draw, wanted, parts):
     np.savez_compressed(out / f"{one.frame:03}-found.npz", **found)
     small = {k: v.astype(np.float16) if v.dtype.kind == "f" else v for k, v in small.items()}
     np.savez_compressed(out / f"{one.frame:03}.npz", behind=one.behind.astype(np.float16), lies=one.lies, **small)
     f = one.frame
     done = lift.finished(one, (), painter)
     Image.fromarray(done.picture).save(out / f"{f:03}.jpg", quality=93, subsampling=0)
+    film = lift.finished(film, (done,))  # as in the film, where the painter is asked only for every eighth frame
+    Image.fromarray(film.picture).save(out / f"{f:03}-film.jpg", quality=93, subsampling=0)
     Image.fromarray(one.picture).save(out / f"{f:03}-given.jpg", quality=95, subsampling=0)
     Image.fromarray(one.mine).save(out / f"{f:03}-mine.jpg", quality=95, subsampling=0)
     masks = (one.sure * 100).astype(np.uint8), 255 * one.front.astype(np.uint8), 255 * one.own.astype(np.uint8)
