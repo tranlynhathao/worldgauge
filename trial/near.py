@@ -1,31 +1,35 @@
 """Who is near the car, and whether its laser scanner reached them. From the labels and the LiDAR alone: no video is opened.
 
-    python near.py stretches SURVEY.jsonl OUT.csv SAMPLE.csv[.gz]...
-        the stretches with somebody on foot or riding within 30 m, on drives that no clip of the samples comes from
-    python near.py look STRETCHES.csv OUT.jsonl [PART/PARTS]
-        everybody in them who can be asked about: six frames, the outline in each, and what the beams of the laser met
-    python near.py draw INDEX.csv.gz OUT LOOKED.jsonl...
-        one stretch for every drive, at random among those with somebody near and in plain view: OUT/people.jsonl with
-        everybody in it who is near and in plain view, OUT/sample.csv with the seven videos of each stretch
+    python near.py stretches INDEX.csv.gz OUT SAMPLE.csv[.gz]...
+        OUT/used-drives.txt: the drives that a clip of the samples comes from; OUT/stretches.csv.gz: every stretch of
+        all other drives
+    python near.py look STRETCHES.csv.gz OUT.jsonl [PART/PARTS]
+        everybody in them who can be asked about, with the outline in six frames; for those who are near also what the
+        beams of the laser met. Every clip leaves a line, so that none can be left out unseen
+    python near.py draw INDEX.csv.gz STRETCHES.csv.gz OUT LOOKED.jsonl...
+        OUT/candidates.jsonl: everybody near and in plain view; one stretch for every drive, at random among those with
+        such a person: OUT/people.jsonl with all of them in it, OUT/sample.csv with the seven videos of each stretch
     python near.py aside PEOPLE.jsonl OUT.jsonl [PART/PARTS]
         a free place beside everybody, found by `pictures.py` (the outline moved sideways to where nobody is labelled)
     python near.py controls OUT ASIDE.jsonl...
-        OUT/places.jsonl for `pictures.py cut`: all people, and the place beside one of them in 60 stretches at random
+        OUT/places.jsonl for `pictures.py cut`: all people, and in every stretch in which somebody has a free place
+        beside them the place beside one of these, at random
 
-Somebody can be asked about under the rules of `worldgauge judge`: at least 24 px tall, at most 40 % hidden by other
-labelled objects, in at least 30 of the 121 frames. The six frames are spread evenly over all even ones of these. Trees,
-walls and parked cars have no label, so the laser of the real car is asked as well: in one still somebody is in plain
-view if at least 15 beams went towards them and something stopped at most 30 % of these before (the rule of
-`worldgauge trust`), and in the stretch if that is so in at least four of the six stills. A rider wider than 1.2 m sits
-in a cabin and looks like a small car, so nobody is asked about them.
+Somebody can be asked about under the rules of `worldgauge judge` (judge.py, `asked`): at least 24 px tall, at most 40 %
+hidden by other labelled objects, in at least 30 of the 121 frames. Every second frame is looked at, so that is at least
+15 of 61. The six frames are spread evenly over all of these. Trees, walls and parked cars have no label, so the laser of
+the real car is asked as well: in one still somebody is in plain view if at least 15 beams went towards them and something
+stopped at most 30 % of these before (the rule of `worldgauge trust`), and in the stretch if that is so in at least four
+of the six stills. A rider wider than 1.2 m sits in a cabin and looks like a small car, so nobody is asked about them.
 """
 
 import csv
 import gzip
+import io
 import json
 import os
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -33,8 +37,8 @@ import numpy as np
 
 NEAR, CABIN = 30, 1.2  # metres
 BEAMS, BEFORE, STILLS, EACH = 15, 0.3, 4, 6
-CONTROLS = 60  # stretches
 DATA = Path(os.environ.get("WORLDGAUGE_DATA", "data"))
+WHO = ("clip", "chunk", "object")
 
 
 def table(path):
@@ -44,6 +48,10 @@ def table(path):
 
 def lines(path):
     return [json.loads(line) for line in Path(path).read_text().splitlines()]
+
+
+def write(path, some):
+    Path(path).write_text("".join(json.dumps(r) + "\n" for r in some))
 
 
 def named(name):
@@ -56,12 +64,15 @@ def drive(clip):
     return clip.split("_")[0]
 
 
-def stretches(survey, out, *samples):
-    used = {drive(named(r["name"])[0]) for path in samples for r in table(path)}
-    some = {(r["clip"], r["chunk"]) for r in lines(survey) if r.get("kind") in ("Person", "Rider") and r["metres"] <= NEAR and drive(r["clip"]) not in used}
-    with Path(out).open("w", newline="") as file:
-        csv.writer(file).writerows([("clip", "chunk"), *sorted(some)])
-    print(len(used), "drives used before;", len(some), "stretches on", len({drive(c) for c, _ in some}), "others")
+def stretches(index, out, *samples):
+    out, used = Path(out), {drive(named(r["name"])[0]) for path in samples for r in table(path)}
+    every = {named(r["name"]) for r in table(index)}
+    some, text = sorted(s for s in every if drive(s[0]) not in used), io.StringIO()
+    csv.writer(text, lineterminator="\n").writerows([("clip", "chunk"), *some])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "used-drives.txt").write_text("".join(f"{d}\n" for d in sorted(used)))
+    (out / "stretches.csv.gz").write_bytes(gzip.compress(text.getvalue().encode(), mtime=0))
+    print(len(used), "drives used before;", len(some), "of", len(every), "stretches, on", len({drive(c) for c, _ in some}), "other drives")
 
 
 def spread(looks):
@@ -81,23 +92,23 @@ def one(store, clip, chunk):
         here = spread(looks)
         wide = next(o.size[1] for o in scene.objects(here[0][0]) if o.id == key)
         rows[key] = {
-            "clip": clip, "chunk": chunk, "object": key, "kind": scene.kinds[key], "wide": round(float(wide), 2),
+            "clip": clip, "chunk": chunk, "object": key, "kind": scene.kinds[key], "wide": round(float(wide), 2), "looks": len(looks),
             "metres": round(float(np.median([s.distance for _, s in looks])), 1),
             "height": round(float(np.median([s.outline[3] - s.outline[1] for _, s in looks])), 1),
             "frames": [int(f) for f, _ in here], "outlines": [np.round(s.outline, 2).tolist() for _, s in here], "beams": [None] * EACH,
         }  # fmt: skip
+        if rows[key]["metres"] > NEAR:
+            continue
         for i, (frame, _) in enumerate(here):
             label = lidar.nearest(start + frame, start + FRAMES - 1)
             wanted[max(label, -(-start // lidar.EVERY) * lidar.EVERY)].append((key, i))
-    try:
+    if wanted:
         for sweep in lidar.sweeps(clip, wanted):
             things = {o.id: o for o in scene.objects(sweep.label - start)}
             for key, i in wanted[sweep.label]:
                 if key in things:
                     met = lidar.beams(sweep, things[key])
                     rows[key]["beams"][i] = [met.towards, met.before, met.on]
-    except Exception as error:  # noqa: BLE001  (whatever the network says, or no LiDAR)
-        rows = {k: r | {"laser": f"{type(error).__name__}: {error}"} for k, r in rows.items()}
     return list(rows.values())
 
 
@@ -111,15 +122,21 @@ def look(path, out, part="1/1"):
 
     def whole(clip):
         had = (DATA / "all_object_info" / f"{clip}.tar").exists()
-        rows = [r for chunk in clips[clip] for r in one(store, clip, chunk)]
+        try:
+            if not (had or store.has_labels(clip)):
+                return [{"clip": clip, "chunks": clips[clip], "looked": "no labels"}]
+            rows = [r for chunk in clips[clip] for r in one(store, clip, chunk)]
+        except Exception as error:  # noqa: BLE001  (the network, or a file that is not whole: looked at again in another run)
+            return [{"clip": clip, "chunks": clips[clip], "looked": f"failed, {type(error).__name__}: {error}"}]
         if not had:
             store.forget(clip)
-        return rows
+        return [{"clip": clip, "chunks": clips[clip], "looked": "yes"}, *rows]
 
     with ThreadPoolExecutor(4) as pool, Path(out).open("w") as file:
         for i, rows in enumerate(pool.map(whole, sorted(clips)[n - 1 :: parts]), 1):
             file.writelines(json.dumps(r) + "\n" for r in rows)
-            print(i, "clips", flush=True)
+            if i % 20 == 0:
+                print(i, "clips", flush=True)
 
 
 def plain(row):
@@ -127,16 +144,27 @@ def plain(row):
     return sum(b is not None and b[0] >= BEAMS and b[1] <= BEFORE * b[0] for b in row["beams"]) >= STILLS
 
 
-def draw(index, out, *looked, seed=0):
-    out, people = Path(out), [r for path in looked for r in lines(path) if (r["wide"] <= CABIN or r["kind"] != "Rider") and r["metres"] <= NEAR and plain(r)]
-    people.sort(key=lambda r: (r["clip"], r["chunk"], r["object"]))
+def draw(index, asked, out, *looked, seed=0):
+    out, every = Path(out), [r for path in looked for r in lines(path)]
+    state = {(r["clip"], c): r["looked"] for r in every if "looked" in r for c in r["chunks"]}
+    want = {(r["clip"], int(r["chunk"])) for r in table(asked)}
+    seen = {s for s, how in state.items() if not how.startswith("failed")}
+    if want - seen or seen - want:
+        raise SystemExit(f"{len(want - seen)} stretches were not looked at, {len(seen - want)} were not asked for")
+    people = {tuple(r[k] for k in WHO): r for r in every if "object" in r}
+    print(len(want), "stretches looked at,", sum(state[s] == "no labels" for s in want), "of them without labels;", len(people), "people on foot or riding who can be asked about")
+    near = [r for r in people.values() if r["metres"] <= NEAR]
+    walk = [r for r in near if r["wide"] <= CABIN or r["kind"] != "Rider"]
+    good = sorted((r for r in walk if plain(r)), key=lambda r: tuple(r[k] for k in WHO))
+    print(len(near), "within 30 m,", len(near) - len(walk), "of them riders in a cabin;", len(good), "of the others in plain view")
     by_drive, rng, drawn = defaultdict(list), np.random.default_rng(seed), set()
-    for s in sorted({(r["clip"], r["chunk"]) for r in people}):
+    for s in sorted({(r["clip"], r["chunk"]) for r in good}):
         by_drive[drive(s[0])].append(s)
     for d in sorted(by_drive):
         drawn.add(by_drive[d][rng.integers(len(by_drive[d]))])
-    mine = [r for r in people if (r["clip"], r["chunk"]) in drawn]
     out.mkdir(parents=True, exist_ok=True)
+    write(out / "candidates.jsonl", good)
+    mine = [r | {"stretches": len(by_drive[drive(r["clip"])])} for r in good if (r["clip"], r["chunk"]) in drawn]
     write(out / "people.jsonl", mine)
     videos = [r for r in table(index) if named(r["name"]) in drawn]
     assert len(videos) == 7 * len(drawn), "not all seven videos of every stretch"
@@ -144,12 +172,8 @@ def draw(index, out, *looked, seed=0):
         writer = csv.DictWriter(file, videos[0], lineterminator="\n")
         writer.writeheader()
         writer.writerows(videos)
-    print(len(people), "people near and in plain view, in", sum(map(len, by_drive.values())), "stretches on", len(by_drive), "drives")
-    print("drawn:", len(drawn), "stretches with", len(mine), "of these people,", len(videos), "videos")
-
-
-def write(path, some):
-    Path(path).write_text("".join(json.dumps(r) + "\n" for r in some))
+    print("they are in", sum(map(len, by_drive.values())), "stretches on", len(by_drive), "drives")
+    print("drawn:", len(drawn), "stretches with", len(mine), "of these people", dict(Counter(r["kind"] for r in mine)), "and", len(videos), "videos")
 
 
 def aside(path, out, part="1/1"):
@@ -166,7 +190,7 @@ def aside(path, out, part="1/1"):
         scene = store.scene(clip, chunk)
         for r in people[stretch]:
             place = beside([(f, scene.look(f)[r["object"]]) for f in r["frames"]], scene, np.random.default_rng([0, *f"{clip}_{chunk}_{r['object']}".encode()]))
-            found.append({k: r[k] for k in ("clip", "chunk", "object", "frames")} | {"outlines": place and [np.round(o, 2).tolist() for _, o in place]})
+            found.append({k: r[k] for k in (*WHO, "frames")} | {"outlines": place and [np.round(o, 2).tolist() for _, o in place]})
         if not had:
             store.forget(clip)
         return found
@@ -176,16 +200,15 @@ def aside(path, out, part="1/1"):
 
 
 def controls(out, *found, seed=0):
-    out, rng, free, per = Path(out), np.random.default_rng(seed), defaultdict(list), ("clip", "chunk", "object", "frames", "outlines")
-    people, every = lines(out / "people.jsonl"), sorted((r for path in found for r in lines(path)), key=lambda r: (r["clip"], r["chunk"], r["object"]))
-    assert [(r["clip"], r["chunk"], r["object"], r["frames"]) for r in every] == [(r["clip"], r["chunk"], r["object"], r["frames"]) for r in people], "not of the same people"
+    out, rng, free, per = Path(out), np.random.default_rng(seed), defaultdict(list), (*WHO, "frames", "outlines")
+    people, every = lines(out / "people.jsonl"), sorted((r for path in found for r in lines(path)), key=lambda r: tuple(r[k] for k in WHO))
+    assert [[r[k] for k in (*WHO, "frames")] for r in every] == [[r[k] for k in (*WHO, "frames")] for r in people], "not of the same people"
     for r in every:
         if r["outlines"]:
             free[r["clip"], r["chunk"]].append(r)
-    some = sorted(sorted(free)[i] for i in rng.permutation(len(free))[:CONTROLS])
-    beside = [free[s][rng.integers(len(free[s]))] for s in some]
+    beside = [free[s][rng.integers(len(free[s]))] for s in sorted(free)]
     write(out / "places.jsonl", [{"set": name} | {k: r[k] for k in per} for name, of in (("people", people), ("beside", beside)) for r in of])
-    print(sum(bool(r["outlines"]) for r in every), "of", len(every), "people have a free place beside them, in", len(free), "stretches;", len(beside), "drawn")
+    print(sum(bool(r["outlines"]) for r in every), "of", len(every), "people have a free place beside them; one in each of", len(beside), "stretches is taken")
 
 
 if __name__ == "__main__":
