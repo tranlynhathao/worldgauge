@@ -1,7 +1,9 @@
 """Sheets for a reader, cut out of a road and pictures made by hand."""
 
 import json
+from types import SimpleNamespace
 
+import av
 import numpy as np
 import pytest
 
@@ -160,6 +162,36 @@ def test_the_exam_holds_every_look_at_people_once(monkeypatch):
     assert numbers == [n for n, c in list(cases.items())[:16] if c.kind in check.PEOPLE]
     assert all(picture.size == (1216, 808) for _, picture in pages)
     assert opened == [("a_1_2", 1)]
+
+
+def film(path, wide: int, high: int) -> None:
+    with av.open(str(path), "w") as file:
+        stream = file.add_stream("libx264", rate=24, options={"preset": "ultrafast"})
+        of = stream.codec_context
+        of.width, of.height, of.pix_fmt = wide, high, "yuv420p"
+        picture = np.zeros((high, wide, 3), np.uint8)
+        file.mux([*stream.encode(av.VideoFrame.from_ndarray(picture, format="rgb24")), *stream.encode()])
+
+
+def test_videos_made_elsewhere_are_known_by_their_names(tmp_path):
+    def wanted(**how) -> list[str]:
+        of = {"videos": tmp_path, "clip": None, "chunk": None, "weather": None, "part": (1, 1)}
+        return [str(video) for video in cli._wanted(SimpleNamespace(**of | how), None)]
+
+    with pytest.raises(SystemExit, match="no such videos"):
+        wanted()
+    names = ["a_1_2_0_Snowy", "a_1_2_1_my_model", "b_3_4_0_my_model"]
+    for name in names:
+        film(tmp_path / f"{name}.mp4", 1280, 704)
+    assert wanted() == names and wanted(part=(2, 2)) == names[1:2]
+    assert wanted(clip="a_1", chunk=0) == wanted(weather="Snowy") == names[:1]
+    film(tmp_path / "c_5_6_0_small.mp4", 832, 480)
+    with pytest.raises(SystemExit, match="832 x 480 pixels, and the scene has 1280 x 704"):
+        wanted()
+    assert wanted(clip="a") == names[:2]
+    film(tmp_path / "snow.mp4", 1280, 704)
+    with pytest.raises(SystemExit, match=r"snow\.mp4: call it CLIP_CHUNK_NAME\.mp4"):
+        wanted(clip="a")
 
 
 def test_the_command_writes_a_key_that_the_readers_can_be_counted_with(monkeypatch, tmp_path, cutouts):

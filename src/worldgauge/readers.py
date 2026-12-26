@@ -14,7 +14,7 @@ of the two counts.
 from __future__ import annotations
 
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import copy
 
@@ -71,6 +71,13 @@ def _shares(said: Said) -> list[float]:
 def nobody(said: Said) -> float:
     """The share of the stills in which a reader sees nobody, the mean of the readers."""
     return float(np.mean(some)) if (some := _shares(said)) else np.nan
+
+
+def state(said: Said) -> str:
+    """The judge's word for a place, if the readers agree on one: somebody is `missing` or `drawn` in at least
+    three quarters of the stills that a reader is sure of, or else there `at times`."""
+    words = {"missing" if s >= _EMPTY else "drawn" if s <= 1 - _EMPTY else "at times" for s in _shares(said)}
+    return words.pop() if len(words) == 1 else "unclear"
 
 
 def missing(said: Said) -> float:
@@ -214,9 +221,10 @@ def by_prompt(
 
 
 def by_weather(rows: Iterable[Mapping], *, draws: int = 10_000, seed: int = 0) -> dict:
-    """For each set of places: the share of the people who are missing in each weather and over all seven, and how
-    many more are missing in rain, in snow and at night than in the morning and in the sun (`more`), among those
-    with an outcome in all five of these (`told`). `people more` is by how much that is larger for the people."""
+    """For each set of places: what the readers saw on how many sheets, the share of the people who are missing
+    in each weather and over all seven, and how many more are missing in rain, in snow and at night than in the
+    morning and in the sun (`more`), among those with an outcome in all five of these (`told`). `people more` is by
+    how much that is larger for the people."""
     how, out, apart = {"draws": draws, "seed": seed}, {}, {}
     for name, some in _sets(rows).items():
         places = _Places(some, missing)
@@ -225,6 +233,7 @@ def by_weather(rows: Iterable[Mapping], *, draws: int = 10_000, seed: int = 0) -
         out[name] = {
             "places": len(places.who),
             "drives": len(set(places.drive)),
+            "sheets": dict(Counter(state(row["said"]) for row in some).most_common()),
             "missing": {w: _mean(places.y[:, i], places.drive, **how) for i, w in enumerate(WEATHERS)}
             | {"all": _mean(places.y.mean(1), places.drive, **how)},
             "told": int(np.isfinite(hard - easy).sum()),

@@ -104,6 +104,62 @@ def test_who_cannot_be_told_in_one_of_the_five_weathers_is_left_out_of_the_diffe
     assert said["told"] == 24 and said["more"] == [0, 0, 0] and said["missing"]["Rainy"][0] == 0.25
 
 
+@pytest.mark.parametrize(
+    ("said", "word"),
+    [
+        (["no no no no no no"], "missing"),
+        (["no no no beside unsure unsure"], "missing"),
+        (["yes yes beside no unsure unsure"], "drawn"),
+        (["yes yes no no no unsure"], "at times"),
+        (["unsure unsure unsure unsure unsure no"], "unclear"),
+        (["no no no no no no", "no no no no no yes"], "missing"),
+        (["no no no no no no", "yes yes yes yes yes yes"], "unclear"),
+        (["no no no no no no", "unsure unsure unsure unsure unsure yes"], "missing"),
+    ],
+)
+def test_a_place_gets_the_judges_word_if_the_readers_agree(said, word):
+    assert readers.state({str(i): words.split() for i, words in enumerate(said)}) == word
+
+
+def test_who_is_missing_where_is_written_for_every_place(monkeypatch, capsys, tmp_path):
+    rows = looked(lambda drive, person, weather: 6 * (weather == "Night"), drives=2, each=1)
+    (tmp_path / "looked.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    files = ["--looked", str(tmp_path / "looked.jsonl"), "--each", str(tmp_path / "out/who.jsonl")]
+    monkeypatch.setattr("sys.argv", ["worldgauge", "readers", *files])
+    cli.main()
+    assert json.loads(capsys.readouterr().out)["people"]["sheets"] == {"drawn": 12, "missing": 2}
+    who = [json.loads(line) for line in (tmp_path / "out/who.jsonl").open()]
+    assert len(who) == 14 and who[0].keys() == {"set", "clip", "chunk", "object", "weather", "state"}
+    assert {(r["clip"], r["weather"]) for r in who if r["state"] == "missing"} == {
+        (f"d{i}_1_2", "Night") for i in range(2)
+    }
+
+
+def test_what_several_readers_said_is_joined_by_sheet():
+    rows = looked(lambda *_: 3, drives=2, each=1)
+    apart = [r | {"said": {name: r["said"][name]}} for name in ("one", "two") for r in rows]
+    assert readers.together(apart) == rows
+    with pytest.raises(ValueError, match="one said something twice"):
+        readers.together([*apart, apart[0]])
+
+
+def test_the_exam_counts_what_neither_is_unsure_of():
+    person = ["no", "no", "yes", "beside", "unsure", "yes"]
+    rows = [
+        {
+            "set": "exam",
+            "cases": ["001"],
+            "person": person,
+            "said": {"good": ["no", "unsure", "beside", "yes", "no", "yes"]},
+        },
+        {"set": "exam", "cases": ["002"], "person": person, "said": {"blind": ["no"] * 6}},
+    ]
+    assert readers.exam(rows) == {
+        "good": {"nobody": [1, 1], "somebody": [3, 3], "unsure": 1},
+        "blind": {"nobody": [2, 2], "somebody": [0, 3], "unsure": 0},
+    }
+
+
 def test_the_numbers_of_the_readme_come_out_of_the_files(monkeypatch, capsys):
     files = ["--looked", str(FILES / "looked.jsonl.gz"), "--prompts", str(FILES / "prompts.csv.gz")]
     monkeypatch.setattr("sys.argv", ["worldgauge", "readers", *files])

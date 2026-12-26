@@ -90,9 +90,34 @@ def _sample(args: argparse.Namespace) -> None:
     archive.save_index((e for s in kept for e in sorted(sets[s], key=lambda e: e.name)), args.out)
 
 
+def _own(args: argparse.Namespace) -> dict[cosmos.Video, Path]:
+    """Videos that were made elsewhere from scenes of the dataset. Their names say which."""
+    import av
+
+    out = {}
+    for path in sorted(args.videos.glob("*.mp4")):
+        try:
+            video = cosmos.Video.named(path.name)
+        except (IndexError, ValueError):
+            raise SystemExit(f"{path}: call it CLIP_CHUNK_NAME.mp4, by the clip and chunk of its scene") from None
+        if not video.clip.startswith(args.clip or "") or args.chunk not in (None, video.chunk):
+            continue
+        with av.open(str(path)) as file:
+            of = file.streams.video[0].codec_context
+            size = of.width, of.height
+        if size != (WIDTH, HEIGHT):
+            raise SystemExit(f"{path}: {size[0]} x {size[1]} pixels, and the scene has {WIDTH} x {HEIGHT}")
+        out |= {video: path} if args.weather in (None, video.weather) else {}
+    if not out:
+        raise SystemExit(f"no such videos in {args.videos}")
+    return out
+
+
 def _wanted(args: argparse.Namespace, store: cosmos.Store) -> dict[cosmos.Video, Path]:
-    """The videos of one stretch of road, or a share of the whole sample."""
+    """The videos of one stretch of road, or a share of the whole sample or of one's own."""
     part, parts = args.part
+    if getattr(args, "videos", None):
+        return dict(itertools.islice(_own(args).items(), part - 1, None, parts))
     return _videos(args, store) if args.clip else store.videos(archive.load_index(args.sample)[part - 1 :: parts])
 
 
@@ -339,6 +364,12 @@ def _ask(args: argparse.Namespace) -> None:
 
 def _readers(args: argparse.Namespace) -> None:
     looked = readers.together(r for path in args.looked for r in _rows(path))
+    if args.each:
+        args.each.parent.mkdir(parents=True, exist_ok=True)
+        with args.each.open("w") as out:
+            for r in looked:
+                row = {key: value for key, value in r.items() if key not in ("said", "height", "frames")}
+                out.write(json.dumps(row | {"state": readers.state(r["said"])}) + "\n")
     if all("person" in r for r in looked):
         said = readers.exam(looked)
     elif args.prompts:
@@ -754,6 +785,14 @@ def _survey(args: argparse.Namespace) -> None:
                 print(f"{i} clips", file=sys.stderr, flush=True)
 
 
+def _videos_from(command: argparse.ArgumentParser) -> None:
+    source = command.add_mutually_exclusive_group(required=True)
+    source.add_argument("--sample", type=Path, help="videos of the dataset, as `sample` draws them")
+    source.add_argument(
+        "--videos", type=Path, help="or a folder of your own, from the same scenes: CLIP_CHUNK_NAME.mp4"
+    )
+
+
 def _part(text: str) -> tuple[int, int]:
     part, _, parts = text.partition("/")
     if not 1 <= int(part) <= int(parts):
@@ -782,7 +821,7 @@ def main() -> None:
     sample.set_defaults(run=_sample)
 
     find = commands.add_parser("detect", help="find the road users in the sampled videos")
-    find.add_argument("--sample", type=Path, required=True)
+    _videos_from(find)
     find.add_argument("--model", type=Path, required=True, help="D-FINE as an ONNX file")
     find.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     find.add_argument("--closer", action="store_true", help="look closer where the scene has somebody small")
@@ -839,11 +878,11 @@ def main() -> None:
     sums.set_defaults(run=_tally)
 
     stills = commands.add_parser("sheets", help="cut six stills of every place in the videos for a reader")
-    stills.add_argument("--sample", type=Path, required=True)
+    _videos_from(stills)
     stills.add_argument("--within", type=float, default=30, help="how close people must be, in metres")
     stills.add_argument("--vehicles", action="store_true", help="cars and trucks instead of people")
     stills.add_argument(
-        "--cutouts", type=Path, help="also a free place beside everybody, empty and with one of these in it"
+        "--cutouts", type=Path, help="also a free place beside each if there is one, empty and with one of these"
     )
     stills.add_argument(
         "--cases", type=Path, help="instead, the people among the looks in `key.jsonl` from `cases`"
@@ -875,6 +914,7 @@ def main() -> None:
     others = commands.add_parser("readers", help="count where readers of stills see nobody: needs scipy")
     others.add_argument("--looked", type=Path, nargs="+", required=True, help="what they said of every still")
     others.add_argument("--prompts", type=Path, help="compare by what the prompt says of people, not by weather")
+    others.add_argument("--each", type=Path, help="also write for every place who is missing there")
     others.set_defaults(run=_readers)
 
     fit = commands.add_parser("overlap", help="score looks by a segmentation: needs torch, transformers, scipy")
@@ -886,7 +926,7 @@ def main() -> None:
     fit.set_defaults(run=_overlap)
 
     parts = commands.add_parser("segment", help="write what every pixel shows: needs torch, transformers, scipy")
-    parts.add_argument("--sample", type=Path, required=True)
+    _videos_from(parts)
     parts.add_argument("--data", type=Path, default=Path("data"), help="where downloads are kept")
     parts.add_argument("--out", type=Path, required=True, help="a folder")
     parts.set_defaults(run=_segment)
