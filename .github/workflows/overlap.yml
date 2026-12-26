@@ -39,6 +39,8 @@ jobs:
           - { name: Qwen3.5-4B, repo: ggml-org/Qwen3.5-4B-GGUF, at: 8d43d974efc48399cb58957ad49c8b26bf5a109c, file: Qwen3.5-4B-Q8_0.gguf, eye: mmproj-Qwen3.5-4B-Q8_0.gguf }
           - { name: gemma-4-E4B-it, repo: ggml-org/gemma-4-E4B-it-GGUF, at: 8903cb408c7df39cde2ed15fac397e6d7be92951, file: gemma-4-E4B-it-Q8_0.gguf, eye: mmproj-gemma-4-E4B-it-Q8_0.gguf }
           - { name: gemma-4-12B-it, repo: ggml-org/gemma-4-12B-it-GGUF, at: 501d13dba70e3c02b1b12c78fd9e6b08ad413960, file: gemma-4-12B-it-Q4_0.gguf, eye: mmproj-gemma-4-12B-it-Q8_0.gguf }
+          - { name: gemma-4-26B-A4B-it, repo: unsloth/gemma-4-26B-A4B-it-GGUF, at: c099eb48e663fd284577b04978a94ffccb261841, file: gemma-4-26B-A4B-it-UD-Q3_K_M.gguf, eye: mmproj-F16.gguf }
+          - { name: Qwen3-VL-30B-A3B-Instruct, repo: unsloth/Qwen3-VL-30B-A3B-Instruct-GGUF, at: 0af19e7479857aa7f3246466a4ad16c7e7299639, file: Qwen3-VL-30B-A3B-Instruct-Q3_K_S.gguf, eye: mmproj-F16.gguf }
     env: { NAME: "${{ matrix.model.name }}", FROM: "https://huggingface.co/${{ matrix.model.repo }}/resolve/${{ matrix.model.at }}", FILE: "${{ matrix.model.file }}", EYE: "${{ matrix.model.eye }}" }
     steps:
       - uses: actions/checkout@v7
@@ -55,10 +57,11 @@ jobs:
           curl -sSfL -o model.gguf "$FROM/$FILE"
           curl -sSfL -o eye.gguf "$FROM/$EYE"
           sha256sum model.gguf eye.gguf
-          "$(find llama -name llama-server | head -1)" -m model.gguf --mmproj eye.gguf -c 8192 -np 1 --host 127.0.0.1 --port 8000 > out/server.log 2>&1 &
+          "$(find llama -name llama-server | head -1)" -m model.gguf --mmproj eye.gguf -c 8192 -np 1 -b 2048 -ub 2048 --swa-full --image-min-tokens 1024 --image-max-tokens 1120 --host 127.0.0.1 --port 8000 > out/server.log 2>&1 &
           for i in $(seq 300); do curl -sf http://127.0.0.1:8000/health && break; sleep 2; done
       - run: time uv run --no-sync worldgauge ask --sheets exam --url http://127.0.0.1:8000/v1 --model "$NAME" --at-once 1 --extra '{"temperature":0,"max_tokens":200,"chat_template_kwargs":{"enable_thinking":false}}' --out "out/$NAME.jsonl"
-      - run: uv run --no-sync worldgauge readers --looked "out/$NAME.jsonl"
+      - if: "!cancelled()"
+        run: uv run --no-sync worldgauge readers --looked "out/$NAME.jsonl"
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: "exam-${{ matrix.model.name }}", path: out }
