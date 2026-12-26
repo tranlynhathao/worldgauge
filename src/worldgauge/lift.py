@@ -1465,13 +1465,18 @@ def raised(view: Look, up: float = LIFT, top: float = ABOVE) -> tuple[np.ndarray
 # ------------------------------------------------------------------------------------- what other frames show
 
 
+def _moves(view: Look) -> np.ndarray:
+    """Where a small picture shows the cars and people that move."""
+    parked = np.isin(view.thing, [*view.still]) if view.still else np.zeros(view.what.shape, bool)
+    return np.isin(view.what, (PERSON, VEHICLE)) & ~parked
+
+
 def _free(view: Look) -> np.ndarray:
     """How far everything in a small picture is from the cars and people that move: 0 for them and for all that
     their shadow or their lamps may reach, 1 a little further away."""
     from scipy import ndimage
 
-    parked = np.isin(view.thing, [*view.still]) if view.still else np.zeros(view.what.shape, bool)
-    moves = np.isin(view.what, (PERSON, VEHICLE)) & ~parked
+    moves = _moves(view)
     if not moves.any():
         return np.ones(moves.shape, np.float32)
     away, at = ndimage.distance_transform_edt(~moves, return_indices=True)
@@ -1994,6 +1999,27 @@ def _further(memory: Memory, frame: int, cells: _Spots, pixels: _Spots, shape: t
     return total / np.maximum(most, 1e-9)[:, None], best
 
 
+def _shaded(
+    colour: np.ndarray, mine: np.ndarray, much: np.ndarray, under: np.ndarray, pixels: _Spots, shape: tuple
+) -> np.ndarray:
+    """The road as others show it, in the shadow that a car or somebody casts on it in this frame. `much` tells of
+    every pixel how surely the frame shows the road there itself (`mine`), next to a gap and close to what moves.
+    As much as the road is darker there, it gets darker in the gap beside it, as far as that is in the shadow too
+    (`under`)."""
+    from scipy import ndimage
+
+    some = np.flatnonzero(much > 0.05)
+    if not len(some):
+        return colour
+    darker = (_log(mine[some]) - _log(colour[some])).mean(1)
+    at = pixels.y[some] // COARSE * shape[1] + pixels.x[some] // COARSE
+    sums = (np.bincount(at, w, shape[0] * shape[1]).reshape(shape) for w in (darker * much[some], much[some]))
+    total, count = (ndimage.gaussian_filter(np.float32(v), 1) for v in sums)
+    known = _nearest(count > 0.5)
+    by = ndimage.gaussian_filter(np.minimum(total / np.maximum(count, 0.5), 0)[known], 1)
+    return np.exp(_log(colour) + (_finer(by, pixels) * under * pixels.lies)[:, None]) - 8
+
+
 def _mirrored(memory: Memory, frame: int, gap: np.ndarray) -> np.ndarray:
     """The lights in a wet road below what a frame shows of it, in a small picture: they go straight on towards the
     camera, and fade."""
@@ -2166,7 +2192,8 @@ def above(
     # The shadow of a car belongs to it: beside one, what the frame shows says nothing about the light of the road.
     there, small = count[:, 0] / COARSE**2, memory.looks[frame]
     trust, mine = there.copy(), np.flatnonzero(there)
-    trust[mine] *= _sample(_free(small), *seen(small.ring, cells.place[mine])[:2])
+    free = _free(small)
+    trust[mine] *= _sample(free, *seen(small.ring, cells.place[mine])[:2])
     colour, much, (light, sure) = _gathered(memory, frame, cells, pixels, shape, (here, there, trust))
     tells = band[pixels.y, pixels.x]
     hidden = (much < 0.95) & pixels.lies & ~tells
@@ -2187,6 +2214,14 @@ def above(
     share = np.where(tells, np.maximum(share, 1 - much), 0)[:, None]
     shine = _finer(shine, pixels) * pixels.lies[:, None]
     mine = own[pixels.y, pixels.x]
+    moves = _moves(small)
+    if moves.any() and not whole:  # there it is about the road without the car and its shadow
+        under = (1.5 - ndimage.distance_transform_edt(~moves) / 2).clip(0, 1).astype(np.float32)
+        near, under = (_sample(v, *seen(small.ring, pixels.place)[:2]) for v in (1 - free, under))
+        fades = (1 - ndimage.distance_transform_edt(gap)[pixels.y, pixels.x] / SEAM).clip(0, 1)
+        shows = tells & pixels.lies & (beside[pixels.y, pixels.x] > 2)
+        hides = np.maximum(under, near * fades)
+        colour = _shaded(colour, mine - shine, np.where(shows, near * much, 0), hides, pixels, shape)
     out, sure = own.copy(), np.where(gap, 0, 1).astype(np.float32)
     out[pixels.y, pixels.x] = mine * share + (colour + shine) * (1 - share)
     sure[pixels.y, pixels.x] = np.where(tells, 1, much)

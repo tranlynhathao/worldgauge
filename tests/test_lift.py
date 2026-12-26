@@ -379,6 +379,24 @@ def test_the_shadow_of_a_car_says_nothing_about_the_light_of_the_road(small, mon
         assert (own[beside > 2] > 0.5).sum() > 1000  # but the rest of the road does
 
 
+def test_a_car_keeps_the_shadow_around_it(small):
+    """Other frames show the road under it without a shadow: around its edge there would be a light rim."""
+    from scipy import ndimage
+
+    lane = Oncoming()
+    given = filmed(lane, Frames(lane))
+    steady, looks = lift.steadied(given)
+    memory = lift.Memory(given, looks)
+    for frame in (3, 6):
+        one = lift.above(memory, lift.look(given, frame, steady), frame)
+        there, what = truth(lane, one)
+        car, road = ndimage.binary_dilation(what == CAR, iterations=2), what == ROAD
+        rim = ndimage.binary_dilation(car, iterations=4) & ~car & road & (there.mean(-1) < 50)
+        assert rim.sum() > 60
+        lighter = np.log(one.picture[rim].mean(-1) + 8.0) - np.log(there[rim].mean(-1) + 8)
+        assert np.mean(lighter > 0.4) < 0.2
+
+
 def test_the_road_that_nobody_shows_has_the_light_that_goes_on_there(small, monkeypatch):
     """And not half of it that of the road further on, which it is taken from."""
     lane, asked, light, further = Lane(), [], lift._light, lift._further
