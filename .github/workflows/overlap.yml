@@ -1,12 +1,13 @@
 # Has a segmentation model look at the videos too, on many machines at once: those of the viewer's streets, or all of
 # a folder in `measurements`. With `paste` it and the detector look for people who were pasted where somebody is
-# missing, which takes that folder's `found.jsonl.gz` and `confirmed.jsonl.gz`.
+# missing, which takes that folder's `found.jsonl.gz` and `confirmed.jsonl.gz`. `cut` makes sheets of stills of the
+# places that `trial/<set>/places.jsonl` names, in the videos of `trial/<set>/sample.csv`.
 name: Overlap
 
 on:
   workflow_dispatch:
     inputs:
-      what: { required: true, type: choice, options: [segment, paste], default: segment }
+      what: { required: true, type: choice, options: [segment, paste, cut], default: segment }
       set: { required: true, default: streets }
       parts: { required: true, default: "20" }
       options: { required: true, default: "--every 2" }
@@ -22,14 +23,34 @@ jobs:
       - id: plan
         env: { SET: "${{ inputs.set }}", PARTS: "${{ inputs.parts }}" }
         run: |
-          if [ "$SET" = streets ]; then
+          if [ "${{ inputs.what }}" = cut ]; then
+            parts=$(jq -nc --argjson of "$PARTS" '[range(1; $of + 1) | {name: "\(.)", which: "\(.)/\($of)"}]')
+          elif [ "$SET" = streets ]; then
             parts=$(jq -c '[.[] as $s | "Foggy", "Golden_hour", "Morning", "Night", "Rainy", "Snowy", "Sunny" | {name: "\($s.name)-\(.)", which: "--sample measurements/\($s.set)/sample.csv.gz --clip \($s.clip) --chunk \($s.chunk) --weather \(.)"}]' web/streets.json)
           else
             parts=$(jq -nc --arg set "$SET" --argjson of "$PARTS" '[range(1; $of + 1) | {name: "\($set)-\(.)", which: "--sample measurements/\($set)/sample.csv.gz --part \(.)/\($of)"}]')
           fi
           echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+  cut:
+    needs: plan
+    if: inputs.what == 'cut'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { part: "${{ fromJSON(needs.plan.outputs.parts) }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --no-dev
+      - run: uv pip install scipy==1.16.3
+      - env: { SET: "trial/${{ inputs.set }}", PART: "${{ matrix.part.which }}" }
+        run: uv run --no-sync python trial/pictures.py cut $SET/sample.csv $SET/places.jsonl measurements/cutouts.png out $PART
+      - uses: actions/upload-artifact@v7
+        with: { name: "cut-${{ matrix.part.name }}", path: out }
   look:
     needs: plan
+    if: inputs.what != 'cut'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
