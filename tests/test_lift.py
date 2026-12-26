@@ -213,12 +213,13 @@ class Frames:
 
     def __init__(self, lane: Lane, light=lambda frame: 1, spot=()):
         x, y = np.meshgrid(np.arange(WIDTH) + 0.5, np.arange(HEIGHT) + 0.5)
-        self.rays = lane.camera.rays(np.c_[x.ravel(), y.ravel()])
+        rays = lane.camera.rays(np.c_[x.ravel(), y.ravel()])
 
+        # It knows nothing of `self`: in a circle all its frames would stay in the memory after a test.
         @lru_cache(COUNT)
         def painted(frame):
             pose = lane.camera_pose(frame)
-            return lane.cast(pose[:3, 3], self.rays @ pose[:3, :3].T, frame, light(frame), frame in spot)
+            return lane.cast(pose[:3, 3], rays @ pose[:3, :3].T, frame, light(frame), frame in spot)
 
         self.painted = painted
 
