@@ -15,12 +15,12 @@
         OUT/places.jsonl for `pictures.py cut`: all people, and in every stretch in which somebody has a free place
         beside them the place beside one of these, at random
 
-Somebody can be asked about under the rules of `worldgauge judge` (judge.py, `asked`): at least 24 px tall, at most 40 %
-hidden by other labelled objects, in at least 30 of the 121 frames. Every second frame is looked at, so that is at least
-15 of 61. The six frames are spread evenly over all of these. Trees, walls and parked cars have no label, so the laser of
+Every second frame is looked at, 61 of the 121. Somebody can be asked about if they are at least 24 px tall and at most
+40 % hidden by other labelled objects in at least 15 of these 61 (`asked` in judge.py, the rule of `worldgauge judge`).
+They are near if the median of their distances in these looks, rounded to 0.1 m, is at most 30.0 m. The six frames are spread evenly over all of these. Trees, walls and parked cars have no label, so the laser of
 the real car is asked as well: in one still somebody is in plain view if at least 15 beams went towards them and something
 stopped at most 30 % of these before (the rule of `worldgauge trust`), and in the stretch if that is so in at least four
-of the six stills. A rider wider than 1.2 m sits in a cabin and looks like a small car, so nobody is asked about them.
+of the six stills. A rider wider than 1.2 m (rounded to 0.01 m) sits in a cabin and looks like a small car, so nobody is asked about them.
 """
 
 import csv
@@ -47,7 +47,8 @@ def table(path):
 
 
 def lines(path):
-    return [json.loads(line) for line in Path(path).read_text().splitlines()]
+    with (gzip.open if str(path).endswith(".gz") else open)(path, "rt") as file:
+        return [json.loads(line) for line in file]
 
 
 def write(path, some):
