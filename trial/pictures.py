@@ -238,7 +238,7 @@ def study(sample, where, cutouts, out, part=1, parts=1):
                         rng = np.random.default_rng([0, *f"{clip}_{chunk}".encode(), *r["object"].encode()])
                         shown["faint"] = with_somebody(pictures, one, scene, r["object"], paste.alike(lent, "Sunny", high, rng))
                     for kind, frames in shown.items():
-                        name = f"{kind}/{clip}_{chunk}_{video.weather}_{r['object']}.jpg"
+                        name = f"{kind}/{clip}_{chunk}_{video.weather}_{r['object'].replace(':', '-')}.jpg"
                         cells = [cell(frames[f], outline, n + 1) for n, (f, outline) in enumerate(one)]
                         sheet(cells).save(out / name, quality=92, subsampling=0)
                         what = {"clip": clip, "chunk": chunk, "weather": video.weather, "object": r["object"], "frames": r["frames"]}
