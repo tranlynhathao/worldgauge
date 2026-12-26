@@ -1,6 +1,5 @@
 """small.py OUT FRAME,…: a car with a shadow in the small world of the tests: as it is | from above, and how much lighter than in truth the road beside it is. Run in a checkout of the modules."""
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -37,11 +36,10 @@ def draw(f):
 
 
 out.mkdir(parents=True, exist_ok=True)
-with ProcessPoolExecutor(4) as pool:
-    rows = []
-    for f, said, pair in pool.map(draw, frames):
-        print(said, flush=True)
-        picture = Image.fromarray(pair).resize((1320, 380), Image.NEAREST)
-        ImageDraw.Draw(picture).text((4, 2), str(f), fill=(255, 255, 0))
-        rows.append(np.asarray(picture))
+rows = []
+for f, said, pair in lift._each(draw, frames, 4):
+    print(said, flush=True)
+    picture = Image.fromarray(pair).resize((1320, 380), Image.NEAREST)
+    ImageDraw.Draw(picture).text((4, 2), str(f), fill=(255, 255, 0))
+    rows.append(np.asarray(picture))
 Image.fromarray(np.vstack(rows)).save(out / "small.png")
