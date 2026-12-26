@@ -348,9 +348,11 @@ def test_whoever_a_frame_overlooks_is_not_what_is_behind_them(small):
         assert not over[frame][~ndimage.binary_dilation(walker, iterations=3)].any()  # and nothing else is lost
 
 
-def test_the_shadow_of_a_car_says_nothing_about_the_light_of_the_road(small, monkeypatch):
-    """What only other frames show would get as dark as it is."""
-    lane, asked, light = Oncoming(), [], lift._light
+@pytest.mark.parametrize(("lane", "counts"), [(Oncoming(), False), (Lane(), True)])
+def test_the_shadow_of_a_car_says_nothing_about_the_light_of_the_road(small, monkeypatch, lane, counts):
+    """What only other frames show would get as dark as it is, and so would the road that goes on from there. But
+    around a car that is parked the frame shows the light as it is."""
+    asked, light, on = [], lift._light, []
     given = filmed(lane, Frames(lane))
     steady, looks = lift.steadied(given)
 
@@ -358,13 +360,49 @@ def test_the_shadow_of_a_car_says_nothing_about_the_light_of_the_road(small, mon
         asked.append((cells, own))
         return light(off, sure, cells, shape, own)
 
+    def further(memory, frame, cells, pixels, shape, known):
+        on.append((cells, known[1]))
+        return np.zeros((len(pixels.y), 3), np.float32), np.zeros(len(pixels.y), np.float32)
+
     monkeypatch.setattr(lift, "_light", noted)
+    monkeypatch.setattr(lift, "_further", further)
     lift.above(lift.Memory(given, looks), lift.look(given, 4, steady), 4)
     car = lane.objects(4)[0]
-    cells, own = (np.concatenate(v) for v in zip(*((c.place[c.lies], o[c.lies]) for c, o in asked), strict=True))
-    beside = (np.abs(cells - car.pose[:3, 3])[:, :2] - car.size[:2] / 2).max(1)
-    assert (beside < 0.7).sum() > 100 and own[beside < 0.7].max() < 0.1
-    assert (own[beside > 2] > 0.5).sum() > 1000  # but the rest of the road does
+    for some, least in (asked, 0.1), (on, 0.5):  # with less than a half the light is taken from elsewhere
+        cells, own = (
+            np.concatenate(v) for v in zip(*((c.place[c.lies], o[c.lies]) for c, o in some), strict=True)
+        )
+        beside = (np.abs(cells - car.pose[:3, 3])[:, :2] - car.size[:2] / 2).max(1)
+        most = own[beside < 0.7].max()
+        assert (beside < 0.7).sum() > 30 and (most > 0.5 if counts else most < least)
+        assert (own[beside > 2] > 0.5).sum() > 1000  # but the rest of the road does
+
+
+def test_the_road_that_nobody_shows_has_the_light_that_goes_on_there(small, monkeypatch):
+    """And not half of it that of the road further on, which it is taken from."""
+    lane, asked, light, further = Lane(), [], lift._light, lift._further
+    given = filmed(lane, Frames(lane))
+    steady, looks = lift.steadied(given)
+
+    def noted(off, sure, cells, shape, own=None):
+        asked.append((cells, sure, own))
+        return light(off, sure, cells, shape, own)
+
+    def there(memory, frame, cells, pixels, shape, known):
+        asked.clear()
+        out = further(memory, frame, cells, pixels, shape, known)
+        nobody = np.zeros(shape, bool)
+        nobody[cells.y, cells.x] = known[1] < 0.1
+        for some, sure, own in asked:
+            here = (sure > 0.25) & nobody[some.y, some.x]
+            counts.extend(own[here] / sure[here])
+        return out
+
+    counts = []
+    monkeypatch.setattr(lift, "_light", noted)
+    monkeypatch.setattr(lift, "_further", there)
+    lift.above(lift.Memory(given, looks), lift.look(given, 4, steady), 4)
+    assert len(counts) > 1000 and min(counts) > 0.29
 
 
 WAVERS, CLOSER = (1.06, 1, 0.94, 1.03, 0.97), 9 * (1.05,) + (0.8,) + 3 * (1.05,)  # how far away a trunk seems
