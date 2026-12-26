@@ -388,7 +388,7 @@ def test_a_car_keeps_the_shadow_around_it(small):
     given = filmed(lane, Frames(lane))
     steady, looks = lift.steadied(given)
     memory = lift.Memory(given, looks)
-    for frame in (3, 6):
+    for frame in (3, 6, 8):  # at last the picture cuts it off
         one = lift.above(memory, lift.look(given, frame, steady), frame)
         there, what = truth(lane, one)
         car, road = ndimage.binary_dilation(what == CAR, iterations=2), what == ROAD
@@ -418,7 +418,7 @@ def test_the_light_around_a_car_fades_where_the_frame_ends():
 def test_it_is_dark_under_a_car_that_the_frame_cuts_off():
     """There it shows no road beside the car that would tell so. What is seen over its roof is far behind it."""
     shape, pixels = (80, 120), spots((320, 480))
-    cars, far = np.full(shape, -np.inf, np.float32), np.full(shape, np.log(4), np.float32)
+    cars, far = np.full(shape, -np.inf, np.float32), np.full(shape, np.log(6), np.float32)
     cars[10:30, 20:60], far[:20] = np.log(5), np.log(20)
     under = lift._under(cars, far)
     wide = 0.4 * lift.SHADE * lift.FOCAL / lift.COARSE / 5
