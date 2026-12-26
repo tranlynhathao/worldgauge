@@ -71,3 +71,69 @@ def by_weather(rows: Iterable[Mapping], *, draws: int = 4000, seed: int = 0) -> 
         said = {state: int((states[:, i] == state).sum()) for state in STATES}
         out["weathers"][weather] = said | {"share": _ranges(drives, missing([weather]), draws, seed)}
     return out | {"all": more(), "near": more(~far), "far": more(far)}
+
+
+def _nobody(words: Sequence[str], empty: Sequence[str] = ("no",)) -> float:
+    """The share of the stills in which a reader sees nobody at the marked place, among those it is sure of."""
+    sure = [word in empty for word in words if word != "unsure"]
+    return float(np.mean(sure)) if len(sure) >= 2 else np.nan
+
+
+def by_reader(rows: Iterable[Mapping], looked: Iterable[Mapping], *, draws: int = 4000, seed: int = 0) -> dict:
+    """What readers who do not know the verdicts see in stills of the same places. A reader says of each still
+    whether somebody is inside the marked outline (yes), right beside it, not there (no), or that it is unsure. It
+    sees nobody at a place if at least three quarters of its sure stills say so, and somebody if at most a quarter
+    does. Somebody right beside the outline counts as somebody, and in the numbers for "inside" as nobody.
+
+    For each reader: how often it sees nobody where the judge says missing, and somebody where it says drawn, and
+    how many more stills with nobody there are in rain, in snow and at night than in the morning and in the sun."""
+    states = {
+        (r["clip"], r["chunk"], r["object"], r["weather"]): r["state"]
+        for r in rows
+        if "object" in r and r["kind"] in PEOPLE
+    }
+    looked = list(looked)
+    places = [(r["clip"], r["chunk"], r["object"], r["weather"]) for r in looked]
+    if strange := [place for place in places if place not in states]:
+        raise ValueError(f"there is no verdict for {strange[0]}")
+    said, drives = np.array([states[place] for place in places]), [clip.split("_")[0] for clip, *_ in places]
+    hard, easy = (np.isin([weather for *_, weather in places], some) for some in (HARD, EASY))
+
+    def more(shares: np.ndarray) -> list[float]:
+        def share(some: np.ndarray) -> float:
+            return np.nanmean(shares[some[hard[some]]]) - np.nanmean(shares[some[easy[some]]])
+
+        return _ranges(drives, share, draws, seed)
+
+    def agreed(asked: np.ndarray, seen: np.ndarray) -> list[float]:
+        def share(some: np.ndarray) -> float:
+            return float(seen[some].sum() / asked[some].sum()) if asked[some].any() else np.nan
+
+        return _ranges(drives, share, draws, seed)
+
+    out, every = {}, []
+    for reader in sorted({reader for r in looked for reader in r["said"]}):
+        answers = [r["said"][reader] for r in looked]
+        near = np.array([_nobody(words) for words in answers])
+        inside = np.array([_nobody(words, ("no", "beside")) for words in answers])
+        every.append(near)
+        out[reader] = {"more": more(near)}
+        for state, seen, strictly in (
+            ("missing", near >= 0.75, inside >= 0.75),
+            ("drawn", near <= 0.25, inside <= 0.25),
+        ):
+            asked = said == state
+            out[reader][state] = {
+                "places": int(asked.sum()),
+                "agrees": int((asked & seen).sum()),
+                "agrees inside": int((asked & strictly).sum()),
+                "share": agreed(asked, asked & seen),
+            }
+    sure = np.isfinite(every)
+    mean = np.where(sure.any(0), np.nansum(every, 0) / np.maximum(sure.sum(0), 1), np.nan)
+    return {
+        "people": len({place[:3] for place in places}),
+        "places": len(places),
+        "readers": out,
+        "more": more(mean),
+    }

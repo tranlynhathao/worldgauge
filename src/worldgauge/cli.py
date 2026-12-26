@@ -262,7 +262,10 @@ def _trust(args: argparse.Namespace) -> None:
 
 
 def _tally(args: argparse.Namespace) -> None:
-    result = json.dumps(tally.by_weather(_rows(args.judged)), indent=2)
+    said = tally.by_weather(_rows(args.judged))
+    if args.looked:
+        said["looked"] = tally.by_reader(_rows(args.judged), _rows(args.looked))
+    result = json.dumps(said, indent=2)
     print(result)
     if args.out:
         args.out.write_text(result + "\n")
@@ -752,6 +755,7 @@ def main() -> None:
 
     sums = commands.add_parser("tally", help="count whom each weather leaves out")
     sums.add_argument("--judged", type=Path, required=True, help="the output of `judge`, for many videos")
+    sums.add_argument("--looked", type=Path, help="what others saw at the same places, to compare with")
     sums.add_argument("--out", type=Path)
     sums.set_defaults(run=_tally)
 

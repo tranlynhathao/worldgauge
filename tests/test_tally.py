@@ -61,16 +61,61 @@ def test_who_was_asked_about_in_some_weathers_only_counts_there():
     assert (snow["missing"], snow["drawn"]) == (8, 0) and snow["share"] == [1, 1, 1]
 
 
+def looks(rows, reader):
+    """Six stills of every place, and what `reader` says of them when it is told the verdict."""
+    place = ("clip", "chunk", "weather", "object")
+    return [{k: r[k] for k in place} | {"said": {"one": reader(r)}} for r in rows]
+
+
+def test_readers_who_see_the_same_agree():
+    rows = verdicts()
+    said = tally.by_reader(rows, looks(rows, lambda r: ["no" if r["state"] == "missing" else "yes"] * 6), draws=50)
+    one = said["readers"]["one"]
+    gone = sum(r["state"] == "missing" for r in rows)
+    assert (said["people"], said["places"]) == (48, len(rows))
+    assert one["missing"] == {"places": gone, "agrees": gone, "agrees inside": gone, "share": [1, 1, 1]}
+    assert one["drawn"]["share"] == [1, 1, 1]
+    assert one["more"] == said["more"] == tally.by_weather(rows, draws=50)["all"]["more"]
+
+
+def test_somebody_beside_the_outline_is_somebody_but_not_inside():
+    rows = verdicts()
+    said = tally.by_reader(rows, looks(rows, lambda r: ["beside"] * 5 + ["unsure"]), draws=50)["readers"]["one"]
+    assert (said["missing"]["agrees"], said["drawn"]["agrees"]) == (0, said["drawn"]["places"])
+    assert (said["missing"]["agrees inside"], said["drawn"]["agrees inside"]) == (said["missing"]["places"], 0)
+
+
+def test_a_reader_who_is_hardly_ever_sure_agrees_with_nobody():
+    rows = verdicts()
+    unsure = looks(rows, lambda r: ["no"] + ["unsure"] * 5 if r["object"] == "0" else ["no"] * 6)
+    said = tally.by_reader(rows, unsure, draws=50)
+    asked = [r for r in rows if r["state"] == "missing"]
+    one = said["readers"]["one"]["missing"]
+    assert (one["places"], one["agrees"]) == (len(asked), sum(r["object"] != "0" for r in asked))
+
+
+def test_a_look_at_a_place_without_a_verdict_is_an_error():
+    rows = verdicts(drives=2)
+    with pytest.raises(ValueError, match="no verdict"):
+        tally.by_reader(rows[1:], looks(rows, lambda r: ["no"] * 6))
+
+
 def test_the_command_writes_what_it_prints(tmp_path, monkeypatch, capsys):
-    (tmp_path / "judged.jsonl").write_text("".join(json.dumps(row) + "\n" for row in verdicts(drives=3)))
+    rows = verdicts(drives=3)
+    for name, some in (("judged", rows), ("looked", looks(rows, lambda r: ["no"] * 6))):
+        (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in some))
     asked = [
         "worldgauge",
         "tally",
         "--judged",
         str(tmp_path / "judged.jsonl"),
+        "--looked",
+        str(tmp_path / "looked.jsonl"),
         "--out",
         str(tmp_path / "out.json"),
     ]
     monkeypatch.setattr("sys.argv", asked)
     cli.main()
-    assert json.loads(capsys.readouterr().out) == json.loads((tmp_path / "out.json").read_text())
+    said = json.loads(capsys.readouterr().out)
+    assert said == json.loads((tmp_path / "out.json").read_text())
+    assert said["looked"]["readers"]["one"]["missing"]["share"] == [1, 1, 1]
